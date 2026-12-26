@@ -1,4 +1,5 @@
 import { version } from '../package.json';
+import { gunCode, gunOf, GUNS, MOD_INFO, MODS, type GunId, type ModId } from './game/guns.ts';
 import { MAPS } from './game/maps.ts';
 import type { Config, Fighter, World } from './game/world.ts';
 import { nameOf } from './hud.ts';
@@ -9,6 +10,7 @@ import { change, settings, type Difficulty, type FireMode, type ModeId, type Sta
 import { sound } from './sound.ts';
 import type { Update } from './updates.ts';
 import { LOOKS } from './view/figures.ts';
+import { gunPicture } from './view/gunArt.ts';
 import { drawMap } from './view/mapArt.ts';
 
 export interface MenuActions {
@@ -22,13 +24,24 @@ export interface MenuActions {
   planChanged(): void;
 }
 
-type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'pause' | 'results';
+type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'armory' | 'pause' | 'results';
 
 const MODES: { id: ModeId; name: Words; about: Words }[] = [
   { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego, do 15 trafionych', en: 'Everyone for themselves, first to 15' } },
   { id: 'team', name: { pl: 'Drużynowy', en: 'Team' }, about: { pl: 'Niebiescy na pomarańczowych, do 25', en: 'Blue against orange, first to 25' } },
   { id: 'survival', name: { pl: 'Przetrwanie', en: 'Survival' }, about: { pl: 'Coraz większe fale i trzy życia', en: 'Growing waves and three lives' } },
 ];
+
+export interface Pay {
+  earned: number;
+  /** Część z `earned`, którą dała wygrana albo przetrwane fale. */
+  bonus: number;
+}
+
+/** Kwota w walucie wybranego języka. */
+export function cash(amount: number): string {
+  return t({ pl: `${amount} zł`, en: `$${amount}` });
+}
 
 const previews = new Map<string, HTMLCanvasElement>();
 
@@ -65,6 +78,7 @@ export class Menu {
     side.append(
       button(t({ pl: 'Graj', en: 'Play' }), () => this.setup(), 'primary big'),
       button(t({ pl: 'Graj razem', en: 'Play together' }), () => this.together()),
+      button(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.armory(() => this.title())),
       button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.title())),
       link(t({ pl: 'Strona projektu', en: 'Project page' }), PROJECT_URL),
     );
@@ -250,13 +264,79 @@ export class Menu {
     this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
   }
 
+  /** Kupowanie broni i dodatków. `shown` to broń, którą gracz właśnie ogląda. */
+  armory(back: () => void, shown: GunId = settings.gun): void {
+    this.back = back;
+    const again = (id = shown) => {
+      const at = this.root.querySelector('.guns')?.scrollLeft ?? 0;
+      this.armory(back, id);
+      this.root.querySelector('.guns')!.scrollLeft = at;
+    };
+    const list = element('div', 'guns');
+    list.setAttribute('role', 'radiogroup');
+    list.ariaLabel = t({ pl: 'Broń', en: 'Weapon' });
+    for (const gun of GUNS) {
+      const own = settings.guns[gun.id];
+      const card = element('button', 'gun') as HTMLButtonElement;
+      card.type = 'button';
+      card.setAttribute('role', 'radio');
+      card.ariaChecked = String(gun.id === shown);
+      card.innerHTML = gunPicture(gun.id, own?.on);
+      const name = element('b', '');
+      name.textContent = t(gun.name);
+      const state = element('small', gun.id === settings.gun ? 'chosen' : '');
+      state.textContent = gun.id === settings.gun ? t({ pl: 'W ręku', en: 'Equipped' }) : own ? t({ pl: 'Masz', en: 'Owned' }) : cash(gun.price);
+      card.append(name, state);
+      card.addEventListener('click', () => {
+        sound.tap();
+        // Broń, którą już masz, od razu trafia do ręki.
+        if (own) change({ gun: gun.id });
+        again(gun.id);
+      });
+      list.append(card);
+    }
+
+    const kind = GUNS.find((gun) => gun.id === shown)!;
+    const own = settings.guns[shown];
+    const picture = element('div', 'gun-big');
+    picture.innerHTML = gunPicture(shown, own?.on);
+    const about = element('p', 'about');
+    about.textContent = t(kind.about);
+    picture.append(about);
+    if (!own) {
+      const missing = kind.price - settings.money;
+      const buy = button(missing > 0 ? t({ pl: `Brakuje ${cash(missing)}`, en: `You need ${cash(missing)} more` }) : t({ pl: `Kup za ${cash(kind.price)}`, en: `Buy for ${cash(kind.price)}` }), () => {
+        change({ money: settings.money - kind.price, gun: shown, guns: { ...settings.guns, [shown]: { mods: [], on: [] } } });
+        sound.money();
+        again();
+      }, 'primary');
+      buy.disabled = missing > 0;
+      picture.append(buy);
+    }
+
+    const mods = element('div', 'mods');
+    for (const id of MODS) mods.append(modButton(shown, id, () => again()));
+    const detail = element('div', 'gun-detail');
+    detail.append(picture, gunStats(gunCode(shown, own?.on)), mods);
+    const money = element('b', 'money');
+    money.textContent = cash(settings.money);
+    this.show('armory', header(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.back(), money), list, detail);
+    list.querySelector('[aria-checked="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }
+
   pause(together = false, room: HostRoom | null = null, details = ''): void {
     this.back = () => this.actions.resume();
+    const again = () => this.pause(together, room, details);
+    const more = element('div', 'row');
+    more.append(
+      button(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.armory(again)),
+      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(again)),
+    );
     const box = element('div', 'box');
     box.append(
       heading(together ? t({ pl: 'Gra trwa dalej', en: 'The game goes on' }) : t({ pl: 'Pauza', en: 'Paused' })),
       button(t({ pl: 'Graj dalej', en: 'Resume' }), () => this.actions.resume(), 'primary'),
-      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause(together, room, details))),
+      more,
       button(t({ pl: 'Zakończ grę', en: 'Quit game' }), () => this.actions.quit()),
     );
     // Kto wypadł z gry, może wrócić tym samym kodem.
@@ -269,11 +349,10 @@ export class Menu {
     this.show('pause', box);
   }
 
-  results(world: World, player: Fighter, waits = false): void {
+  results(world: World, player: Fighter, waits: boolean, pay: Pay, again = false): void {
     this.back = () => this.actions.quit();
     const { title, won } = verdict(world, player);
-    if (won) sound.win();
-    else sound.lose();
+    if (!again) (won ? sound.win : sound.lose)();
     const box = element('div', 'box');
     box.append(heading(title));
     if (world.config.mode !== 'survival') box.append(table(world, player));
@@ -282,6 +361,12 @@ export class Menu {
       summary.textContent = `${t({ pl: 'Trafieni wrogowie', en: 'Enemies hit' })}: ${player.kills}. ${t({ pl: 'Rekord: fala', en: 'Best: wave' })} ${settings.bestWave[world.map.id] ?? world.wave}`;
       box.append(summary);
     }
+    const money = element('div', 'money-row');
+    const text = element('p', 'about');
+    text.append(t({ pl: 'Zarobione: ', en: 'Earned: ' }), strong(cash(pay.earned)));
+    if (pay.bonus) text.append(world.config.mode === 'survival' ? t({ pl: `, w tym ${cash(pay.bonus)} za fale`, en: `, with ${cash(pay.bonus)} for waves` }) : t({ pl: `, w tym ${cash(pay.bonus)} za wygraną`, en: `, with ${cash(pay.bonus)} for the win` }));
+    money.append(text, button(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.armory(() => this.results(world, player, waits, pay, true))));
+    box.append(money);
     if (waits) {
       const row = element('div', 'row');
       row.append(
@@ -313,7 +398,7 @@ export class Menu {
   }
 }
 
-function verdict(world: World, player: Fighter): { title: string; won: boolean } {
+export function verdict(world: World, player: Fighter): { title: string; won: boolean } {
   if (world.config.mode === 'survival') {
     return { title: t({ pl: `Koniec na fali ${world.wave}`, en: `You reached wave ${world.wave}` }), won: world.wave > 3 };
   }
@@ -346,6 +431,62 @@ function table(world: World, player: Fighter): HTMLElement {
     row.insertCell().textContent = String(fighter.deaths);
   }
   return wrap;
+}
+
+/** Dodatek do broni: najpierw się go kupuje, a potem można go zakładać i zdejmować. */
+function modButton(gun: GunId, id: ModId, done: () => void): HTMLElement {
+  const own = settings.guns[gun];
+  const info = MOD_INFO[id];
+  const has = own?.mods.includes(id) ?? false;
+  const on = own?.on.includes(id) ?? false;
+  const result = element('button', `mod${on ? ' on' : ''}`) as HTMLButtonElement;
+  result.type = 'button';
+  result.disabled = !own || (!has && settings.money < info.price);
+  if (has) result.ariaPressed = String(on);
+  const name = element('b', '');
+  name.textContent = t(info.name);
+  const about = element('span', '');
+  about.textContent = t(info.about);
+  const state = element('small', '');
+  state.textContent = on ? t({ pl: 'Założone', en: 'On' }) : has ? t({ pl: 'Zdjęte', en: 'Off' }) : cash(info.price);
+  result.append(name, state, about);
+  result.addEventListener('click', () => {
+    if (!own) return;
+    const next = { mods: has ? own.mods : [...own.mods, id], on: on ? own.on.filter((other) => other !== id) : [...own.on, id] };
+    change({ money: settings.money - (has ? 0 : info.price), guns: { ...settings.guns, [gun]: next } });
+    if (has) sound.tap();
+    else sound.money();
+    done();
+  });
+  return result;
+}
+
+/** Paski od 0 do 1, żeby łatwo było porównać bronie. */
+function gunStats(code: number): HTMLElement {
+  const gun = gunOf(code);
+  const list = element('dl', 'stats');
+  const rows: [string, number][] = [
+    [t({ pl: 'Siła', en: 'Power' }), Math.sqrt((gun.damage * gun.pellets) / 120)],
+    [t({ pl: 'Szybkość', en: 'Speed' }), Math.sqrt(0.075 / gun.every)],
+    [t({ pl: 'Celność', en: 'Accuracy' }), 1 - Math.min(0.92, (gun.spread + gun.bloom * 0.7) * 5.5)],
+    [t({ pl: 'Zasięg', en: 'Range' }), gun.range / 1500],
+    [t({ pl: 'Lekkość', en: 'Lightness' }), (gun.pace - 0.6) / 0.45],
+  ];
+  for (const [label, value] of rows) {
+    const name = element('dt', '');
+    name.textContent = label;
+    const bar = element('dd', '');
+    const fill = element('i', '');
+    fill.style.width = `${Math.round(Math.max(0.04, Math.min(1, value)) * 100)}%`;
+    bar.append(fill);
+    list.append(name, bar);
+  }
+  const name = element('dt', '');
+  name.textContent = t({ pl: 'Magazynek', en: 'Magazine' });
+  const count = element('dd', 'count');
+  count.textContent = String(gun.magazine);
+  list.append(name, count);
+  return list;
 }
 
 function preview(id: string): HTMLCanvasElement {

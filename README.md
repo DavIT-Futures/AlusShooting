@@ -20,6 +20,7 @@ npm run dev
 
 - `src/game/maps.ts`: mapy narysowane znakami. Nowa mapa to kolejny wpis na liście.
 - `src/game/world.ts`: zasady gry: ruch, strzały, granaty, tryby, fale i apteczki.
+- `src/game/guns.ts`: bronie, dodatki i ceny. Nowa broń to wpis w `GUNS` i rysunek w `src/view/gunArt.ts`.
 - `src/game/bot.ts`: zachowanie botów i poziomy trudności.
 - `src/game/geometry.ts`: promienie, kształt światła i szukanie drogi.
 - `src/view/`: rysowanie. `projection.ts` przelicza miejsca na mapie na ekran w obu widokach, a `blocks.ts` rysuje ściany w widoku z ukosa.

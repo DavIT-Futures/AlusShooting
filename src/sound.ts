@@ -1,3 +1,4 @@
+import type { Gun } from './game/guns.ts';
 import { settings } from './settings.ts';
 
 /** Proste dźwięki tworzone w locie, bez plików. */
@@ -58,12 +59,24 @@ function noise(seconds: number, volume: number, frequency: number): void {
 
 /** `near` od 0 do 1: jak blisko gracza powstał dźwięk. */
 export const sound = {
-  shot(near: number): void {
-    // Krótki trzask, uderzenie i echo. Każdy strzał brzmi odrobinę inaczej.
-    const pitch = 0.92 + Math.random() * 0.16;
-    noise(0.05, 0.42 * near, 6500 * near + 800);
-    noise(0.24, 0.3 * near, (700 + 1200 * near) * pitch);
-    tone(190 * pitch, 42, 0.12, 'triangle', 0.4 * near);
+  shot(near: number, gun: Gun): void {
+    // Tłumik zostawia tylko ciche pyknięcie.
+    if (gun.quiet) {
+      noise(0.07, 0.2 * near, 1500);
+      return;
+    }
+    // Krótki trzask, uderzenie i echo. Mocniejsza broń brzmi niżej i dłużej, a każdy strzał odrobinę inaczej.
+    const heavy = gun.flash;
+    const pitch = (0.92 + Math.random() * 0.16) / Math.sqrt(heavy);
+    const loud = near * Math.min(1.3, 0.55 + heavy * 0.45);
+    noise(0.05, 0.42 * loud, 6500 * near + 800);
+    noise(Math.min(0.48, 0.2 * heavy + 0.05), 0.32 * loud, (700 + 1200 * near) * pitch);
+    tone(190 * pitch, 42, 0.12 * heavy, 'triangle', 0.4 * loud);
+  },
+  crumble: (near: number) => noise(0.45, 0.6 * near, 420),
+  money: () => {
+    tone(1320, 1320, 0.05, 'square', 0.06);
+    tone(1760, 1760, 0.12, 'square', 0.06, 0.06);
   },
   head: () => {
     tone(1500, 1500, 0.06, 'square', 0.09);

@@ -1,3 +1,5 @@
+import { gunCode, type GunId, type ModId } from './game/guns.ts';
+
 /** Wybory gracza zapamiętane w telefonie. */
 export type TimeOfDay = 'day' | 'night';
 export type ModeId = 'deathmatch' | 'team' | 'survival';
@@ -11,6 +13,12 @@ export type FireMode = 'edge' | 'button' | 'auto';
 export type ViewMode = 'iso' | 'top';
 /** Plamy po trafionych: czerwone, w kolorze ubrania jak farba albo żadne. */
 export type Stains = 'red' | 'paint' | 'off';
+
+/** Kupiona broń: wszystkie jej dodatki i te, które są teraz założone. */
+export interface OwnedGun {
+  mods: ModId[];
+  on: ModId[];
+}
 
 export interface Settings {
   language: 'pl' | 'en';
@@ -27,6 +35,9 @@ export interface Settings {
   opponents: number;
   /** Najdalsza fala w trybie Przetrwanie, osobno dla każdej mapy. */
   bestWave: Record<string, number>;
+  money: number;
+  gun: GunId;
+  guns: Partial<Record<GunId, OwnedGun>>;
 }
 
 const KEY = 'alusshooting.settings';
@@ -44,6 +55,9 @@ const defaults: Settings = {
   difficulty: 'easy',
   opponents: 3,
   bestWave: {},
+  money: 0,
+  gun: 'pistol',
+  guns: { pistol: { mods: [], on: [] } },
 };
 
 function load(): Settings {
@@ -63,4 +77,9 @@ export function change(values: Partial<Settings>): void {
   } catch {
     // Bez zapisu gra działa dalej, tylko nie pamięta wyborów.
   }
+}
+
+/** Numer wybranej broni razem z założonymi dodatkami. */
+export function chosenGun(): number {
+  return gunCode(settings.gun, settings.guns[settings.gun]?.on);
 }

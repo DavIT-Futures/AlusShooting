@@ -1,4 +1,4 @@
-import { lightShape, raycast } from '../game/geometry.ts';
+import { cellCenter, lightShape, raycast } from '../game/geometry.ts';
 import { TILE, type GameMap, type Point } from '../game/maps.ts';
 import {
   FLASHLIGHT_HALF,
@@ -22,7 +22,7 @@ import { drawSolid, solidsOf, type Solid } from './blocks.ts';
 import { Effects, GUN_HEIGHT, softSprite } from './effects.ts';
 import { drawFighter, drawTallFighter, LOOKS } from './figures.ts';
 import { Shade, type Light } from './lights.ts';
-import { drawMap } from './mapArt.ts';
+import { BLOCK_COLORS, drawMap, repaintMap } from './mapArt.ts';
 import { Projection } from './projection.ts';
 
 type Ctx = CanvasRenderingContext2D;
@@ -53,6 +53,7 @@ export class Renderer {
   private art: HTMLCanvasElement | null = null;
   private lamps: Lamp[] = [];
   private roofs = new Path2D();
+  private drawnBroken = 0;
   private solids: Solid[] = [];
   private shade: Shade | null = null;
   private lights: Light[] = [];
@@ -97,20 +98,31 @@ export class Renderer {
   }
 
   private prepare(map: GameMap): void {
-    if (this.map === map && this.view.mode === settings.view) return;
+    if (this.map === map && this.view.mode === settings.view) {
+      if (map.broken.size === this.drawnBroken) return;
+      repaintMap(this.art!, map, this.view.iso, [...map.broken.keys()].slice(this.drawnBroken));
+      this.build(map);
+      return;
+    }
     this.map = map;
     this.view.mode = settings.view;
     const { iso } = this.view;
     // Zwalnia pamięć po poprzedniej mapie, bo telefon może mieć jej mało.
     if (this.art) this.art.width = this.art.height = 0;
     this.art = drawMap(map, Math.min(this.scale, 1.5), iso);
-    this.solids = iso ? solidsOf(map) : [];
-    this.lamps = map.lamps.map((lamp) => ({ ...lamp, reach: LAMP_REACH, power: 0.62, shape: path(lightShape(map, lamp.x, lamp.y, LAMP_REACH)) }));
-    this.shade = new Shade(map, this.lamps);
+    this.build(map);
     this.roofs = new Path2D();
     map.indoor.forEach((indoor, cell) => {
       if (indoor) this.roofs.rect((cell % map.columns) * TILE - 0.5, Math.floor(cell / map.columns) * TILE - 0.5, TILE + 1, TILE + 1);
     });
+  }
+
+  /** Wszystko, co zależy od ścian, więc zmienia się też po wybuchu. */
+  private build(map: GameMap): void {
+    this.drawnBroken = map.broken.size;
+    this.solids = this.view.iso ? solidsOf(map) : [];
+    this.lamps = map.lamps.map((lamp) => ({ ...lamp, reach: LAMP_REACH, power: 0.62, shape: path(lightShape(map, lamp.x, lamp.y, LAMP_REACH)) }));
+    this.shade = new Shade(map, this.lamps);
   }
 
   /** Nowa gra zaczyna się od razu przy postaci, bez przesuwania kamery przez całą mapę. */
@@ -194,7 +206,7 @@ export class Renderer {
   }
 
   private moveCamera(world: World, focus: Fighter, dt: number): void {
-    const ahead = focus.human ? 110 : 40;
+    const ahead = focus.human ? focus.gun.sight : 40;
     const follow = Math.min(1, dt * 7);
     const { view } = this;
     view.cameraX += (focus.x + Math.cos(focus.aim) * ahead - view.cameraX) * follow;
@@ -211,9 +223,9 @@ export class Renderer {
 
   /** Po dłuższej serii z lufy jeszcze przez chwilę leci dym. */
   private smokeBarrels(dt: number): void {
-    for (const { heat, sinceShot, aim, x, y } of this.visible) {
-      if (heat < 0.25 || sinceShot < 0.05 || Math.random() > dt * 26) continue;
-      this.effects.barrelSmoke(x + Math.cos(aim) * 46, y + Math.sin(aim) * 46, 0, 0, 0.32 * heat + 0.08);
+    for (const { gun, heat, sinceShot, aim, x, y } of this.visible) {
+      if (gun.quiet || heat < 0.25 || sinceShot < 0.05 || Math.random() > dt * 26) continue;
+      this.effects.barrelSmoke(x + Math.cos(aim) * gun.tip, y + Math.sin(aim) * gun.tip, 0, 0, 0.32 * heat + 0.08);
     }
   }
 
@@ -225,7 +237,7 @@ export class Renderer {
       if (!fighter.alive || !this.view.sees(fighter, FLASHLIGHT_REACH)) continue;
       const { x, y, aim } = fighter;
       if (fighter.light) this.lights.push({ x, y, aim, reach: FLASHLIGHT_REACH, half: FLASHLIGHT_HALF, power: 0.95 });
-      if (fighter.sinceShot < 0.06) this.lights.push({ x, y, reach: 260, power: 0.75 });
+      if (fighter.sinceShot < 0.06 && !fighter.gun.quiet) this.lights.push({ x, y, reach: 220 + 50 * fighter.gun.flash, power: 0.75 });
       if (night && (fighter === viewer || (viewer && fighter.team === viewer.team))) this.lights.push({ x, y, reach: GLOW_REACH, power: 0.6 });
     }
     for (const { kind, x, y, age } of this.effects.blasts) {
@@ -323,7 +335,7 @@ export class Renderer {
     const { ctx, view } = this;
     const { length } = laserOf(world, fighter);
     const [dx, dy] = [Math.cos(fighter.aim), Math.sin(fighter.aim)];
-    const start = Math.min(46, length);
+    const start = Math.min(fighter.gun.tip + 2, length);
     const from = view.point(fighter.x + dx * start, fighter.y + dy * start, GUN_HEIGHT);
     const { x, y } = view.point(fighter.x + dx * length, fighter.y + dy * length, GUN_HEIGHT);
     view.upright(ctx);
@@ -350,11 +362,11 @@ export class Renderer {
     ctx.globalCompositeOperation = 'lighter';
     for (const fighter of this.visible) {
       if (fighter.sinceShot > 0.055) continue;
-      const long = (1 - fighter.sinceShot / 0.09) * (30 + Math.random() * 20);
+      const long = (1 - fighter.sinceShot / 0.09) * (30 + Math.random() * 20) * fighter.gun.flash;
       view.floor(ctx, view.scale, GUN_HEIGHT);
       ctx.translate(fighter.x, fighter.y);
       ctx.rotate(fighter.aim);
-      ctx.translate(42, -3);
+      ctx.translate(fighter.gun.tip - 4, 0);
       for (const [size, color] of [[1, 'rgba(255, 120, 30, 0.75)'], [0.65, 'rgba(255, 210, 90, 0.9)'], [0.35, 'rgba(255, 255, 235, 1)']] as const) {
         ctx.fillStyle = color;
         ctx.beginPath();
@@ -363,7 +375,8 @@ export class Renderer {
         }
         ctx.fill();
       }
-      ctx.drawImage(softSprite('#ffb54a'), -26, -32, 64, 64);
+      const glow = 64 * fighter.gun.flash;
+      ctx.drawImage(softSprite('#ffb54a'), 6 - glow / 2, -glow / 2, glow, glow);
     }
     ctx.globalCompositeOperation = 'source-over';
   }
@@ -373,14 +386,15 @@ export class Renderer {
     view.upright(ctx);
     ctx.lineCap = 'round';
     for (const bullet of world.bullets) {
-      const tail = Math.min(90, 1500 - bullet.left);
+      const { gun } = bullet.owner;
+      const tail = Math.min(gun.id === 'sniper' ? 420 : gun.pellets > 1 ? 45 : 90, gun.range - bullet.left);
       const from = view.point(bullet.x - bullet.dx * tail, bullet.y - bullet.dy * tail, GUN_HEIGHT);
       const to = view.point(bullet.x, bullet.y, GUN_HEIGHT);
       const fade = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
       fade.addColorStop(0, 'rgba(255, 190, 90, 0)');
       fade.addColorStop(1, 'rgba(255, 240, 180, 1)');
       ctx.strokeStyle = fade;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = gun.pellets > 1 ? 2.2 : gun.damage > 45 ? 4.5 : 3.2;
       ctx.beginPath();
       ctx.moveTo(from.x, from.y);
       ctx.lineTo(to.x, to.y);
@@ -496,8 +510,8 @@ export class Renderer {
     const { effects } = this;
     switch (event.type) {
       case 'shot':
-        effects.shot(event.x, event.y, Math.atan2(event.dy, event.dx));
-        if (event.by === viewer) this.shake = Math.max(this.shake, 3.5);
+        effects.shot(event.x, event.y, Math.atan2(event.dy, event.dx), event.by.gun.flash);
+        if (event.by === viewer) this.shake = Math.max(this.shake, 3.5 * event.by.gun.flash);
         break;
       case 'wall':
         effects.wall(event.x, event.y, Math.atan2(-event.dy, -event.dx));
@@ -521,10 +535,20 @@ export class Renderer {
         if (event.kind !== 1) this.shake = Math.max(this.shake, (event.kind === 0 ? 34 : 14) * Math.max(0, 1 - distance / 900));
         break;
       }
+      case 'crumble': {
+        const { x, y } = cellCenter(this.map!, event.cell);
+        effects.crumble(x, y, BLOCK_COLORS[event.block] ?? this.map!.wall);
+        break;
+      }
       case 'heal':
         if (event.who === viewer || this.visible.has(event.who)) effects.heal(event.who.x, event.who.y);
         break;
     }
+  }
+
+  /** Napis nad miejscem na mapie. */
+  label(at: Point, text: string): void {
+    this.effects.label(at.x, at.y, text, '#ffd98a');
   }
 
   private stainColor(fighter: Fighter): string | null {

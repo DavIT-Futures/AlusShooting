@@ -1,5 +1,5 @@
 import { TREE_RADIUS } from '../game/geometry.ts';
-import { TILE, type Floor, type GameMap } from '../game/maps.ts';
+import { TILE, type Block, type Floor, type GameMap } from '../game/maps.ts';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -42,9 +42,33 @@ export function drawMap(map: GameMap, scale: number, flat = false): HTMLCanvasEl
   canvas.height = Math.ceil(map.height * scale);
   const ctx = canvas.getContext('2d')!;
   ctx.scale(scale, scale);
+  paint(ctx, map, flat, 0, 0, map.columns, map.rows);
+  return canvas;
+}
+
+/** Po wybuchu rysuje od nowa tylko okolicę rozwalonych pól. */
+export function repaintMap(canvas: HTMLCanvasElement, map: GameMap, flat: boolean, cells: number[]): void {
+  const ctx = canvas.getContext('2d')!;
+  const columns = cells.map((cell) => cell % map.columns);
+  const rows = cells.map((cell) => Math.floor(cell / map.columns));
+  const [left, top] = [Math.max(0, Math.min(...columns) - 1), Math.max(0, Math.min(...rows) - 1)];
+  const [right, bottom] = [Math.min(map.columns, Math.max(...columns) + 2), Math.min(map.rows, Math.max(...rows) + 2)];
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left * TILE, top * TILE, (right - left) * TILE, (bottom - top) * TILE);
+  ctx.clip();
+  // Drzewa i lampy z sąsiednich pól mogą tu wystawać.
+  paint(ctx, map, flat, Math.max(0, left - 1), Math.max(0, top - 1), Math.min(map.columns, right + 1), Math.min(map.rows, bottom + 1));
+  ctx.restore();
+}
+
+function paint(ctx: Ctx, map: GameMap, flat: boolean, left: number, top: number, right: number, bottom: number): void {
   const each = (draw: (x: number, y: number, cell: number, random: () => number) => void) => {
-    for (let cell = 0; cell < map.block.length; cell++) {
-      draw((cell % map.columns) * TILE, Math.floor(cell / map.columns) * TILE, cell, randomFor(cell + 1));
+    for (let row = top; row < bottom; row++) {
+      for (let column = left; column < right; column++) {
+        const cell = row * map.columns + column;
+        draw(column * TILE, row * TILE, cell, randomFor(cell + 1));
+      }
     }
   };
   each((x, y, cell, random) => drawFloor(ctx, map.floor[cell]!, x, y, random));
@@ -53,7 +77,11 @@ export function drawMap(map: GameMap, scale: number, flat = false): HTMLCanvasEl
   });
   drawShadows(ctx, map);
   for (const lamp of map.lamps) drawLamp(ctx, lamp.x, lamp.y);
-  if (flat) return canvas;
+  each((x, y, cell, random) => {
+    const block = map.broken.get(cell);
+    if (block) drawRubble(ctx, BLOCK_COLORS[block] ?? map.wall, x, y, random);
+  });
+  if (flat) return;
   each((x, y, cell, random) => {
     const block = map.block[cell];
     if (block === 'crate') drawCrate(ctx, x, y);
@@ -61,7 +89,28 @@ export function drawMap(map: GameMap, scale: number, flat = false): HTMLCanvasEl
     if (block === 'wall') drawWall(ctx, map, cell, x, y);
     if (block === 'tree') drawTree(ctx, x + TILE / 2, y + TILE / 2, random);
   });
-  return canvas;
+}
+
+/** Kolor gruzu i odłamków. Ściana ma kolor z mapy. */
+export const BLOCK_COLORS: Partial<Record<Block, string>> = { crate: '#b98544', furniture: '#2f8f83' };
+
+function drawRubble(ctx: Ctx, color: string, x: number, y: number, random: () => number): void {
+  ctx.fillStyle = 'rgba(20, 18, 24, 0.35)';
+  ctx.fillRect(x, y, TILE, TILE);
+  for (let i = 0; i < 26; i++) {
+    const size = 4 + random() * 11;
+    const [cx, cy, turn] = [x + 7 + random() * (TILE - 14), y + 7 + random() * (TILE - 14), random() * 6];
+    for (const [move, tone] of [[2.5, -0.65], [0, random() * 0.5 - 0.3]] as const) {
+      ctx.fillStyle = shade(color, tone);
+      ctx.beginPath();
+      for (let corner = 0; corner < 4; corner++) {
+        const angle = turn + (corner * Math.PI) / 2;
+        const reach = size * (corner % 2 ? 0.55 : 0.75);
+        ctx.lineTo(cx + move + Math.cos(angle) * reach, cy + move + Math.sin(angle) * reach);
+      }
+      ctx.fill();
+    }
+  }
 }
 
 function drawFloor(ctx: Ctx, floor: Floor, x: number, y: number, random: () => number): void {

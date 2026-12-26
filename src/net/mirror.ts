@@ -1,5 +1,6 @@
 import { wrapAngle } from '../game/geometry.ts';
-import { botName, createFighter, flyBullets, GRENADES, moveFighter, settle, shoot, type Fighter, type World, type WorldEvent } from '../game/world.ts';
+import { gunOf } from '../game/guns.ts';
+import { botName, createFighter, crumble, equip, fireBullets, flyBullets, GRENADES, moveFighter, settle, shoot, type Fighter, type World, type WorldEvent } from '../game/world.ts';
 
 /** Drugi telefon pokazuje grę z małym opóźnieniem, żeby ruch był płynny mimo nierównego łącza. */
 const LEAST_DELAY = 0.075;
@@ -20,14 +21,16 @@ export interface RemoteControls {
   tosses: number;
   /** Ostatni rzut: rodzaj, kąt i odległość. */
   toss: [number, number, number];
+  /** Numer broni z dodatkami. */
+  gun: number;
 }
 
 /**
  * id, drużyna, kolor, znaczniki, x, y, kąt * 100, życie, naboje, przeładowanie * 10, osłona * 10, powrót * 10, trafieni, upadki,
- * oślepienie * 10, granaty jako trzy cyfry.
+ * oślepienie * 10, granaty jako trzy cyfry, broń.
  * Same krótkie liczby, bo mała wiadomość łatwiej przechodzi przez słabe łącze.
  */
-type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
+type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
 const HUMAN = 1;
 const ALIVE = 2;
 const LIGHT = 4;
@@ -66,16 +69,21 @@ export interface Snapshot {
   grenades: [number, number, number, number, number][];
   /** x, y, ile jeszcze sekund * 10 */
   smokes: [number, number, number][];
+  /** Rozwalone pola: ostatnie i po kolei kilka starszych, więc po chwili każdy telefon zna wszystkie. */
+  broken: number[];
   events: FlatEvent[];
 }
 
 const FIGHTER_KEYS = ['by', 'target', 'who'];
+const NEWEST_BROKEN = 6;
+const OLDER_BROKEN = 6;
 const round = (value: number, digits: number) => Number(value.toFixed(digits));
 
 /** Pakuje kolejne stany gry na pierwszym telefonie. */
 export class Recorder {
   private readonly game: number;
   private nextEvent = 1;
+  private olderFrom = 0;
   private readonly recent: FlatEvent[][] = [[]];
 
   constructor(game: number) {
@@ -85,8 +93,8 @@ export class Recorder {
   /** Zapamiętuje zdarzenia z tej klatki. */
   note(events: WorldEvent[]): void {
     for (const event of events) {
-      // Trafienia w ścianę drugi telefon liczy sam z lotu pocisku.
-      if (event.type === 'wall') continue;
+      // Trafienia w ścianę drugi telefon liczy sam z lotu pocisku, a gruz idzie osobno w `broken`.
+      if (event.type === 'wall' || event.type === 'crumble') continue;
       const [code, { keys }] = Object.entries(EVENTS).find(([, kind]) => kind.type === event.type)! as [keyof typeof EVENTS, { keys: readonly string[] }];
       const values = keys.map((key) => {
         const value = (event as Record<string, unknown>)[key];
@@ -94,6 +102,14 @@ export class Recorder {
       });
       this.recent.at(-1)!.push([this.nextEvent++, code, ...values]);
     }
+  }
+
+  private broken(world: World): number[] {
+    const all = [...world.map.broken.keys()];
+    const older = all.slice(0, -NEWEST_BROKEN);
+    if (this.olderFrom >= older.length) this.olderFrom = 0;
+    this.olderFrom += OLDER_BROKEN;
+    return [...all.slice(-NEWEST_BROKEN), ...older.slice(this.olderFrom - OLDER_BROKEN, this.olderFrom)];
   }
 
   take(world: World): Snapshot {
@@ -110,11 +126,12 @@ export class Recorder {
         f.id, f.team, f.look, (f.human ? HUMAN : 0) | (f.alive ? ALIVE : 0) | (f.light ? LIGHT : 0),
         round(f.x, 0), round(f.y, 0), round(f.aim * 100, 0), Math.ceil(f.hp), f.ammo,
         Math.ceil(Math.max(0, f.reloading) * 10), Math.ceil(f.shield * 10), Math.ceil(Math.max(0, f.respawnIn) * 10), f.kills, f.deaths,
-        Math.ceil(f.blind * 10), f.grenades.reduce((sum, count) => sum * 10 + count, 0),
+        Math.ceil(f.blind * 10), f.grenades.reduce((sum, count) => sum * 10 + count, 0), f.gun.code,
       ]),
       medkits: world.medkits.map((medkit) => (medkit.returnIn > 0 ? 0 : 1)),
       grenades: world.grenades.map((g) => [g.id, GRENADES.indexOf(g.kind), round(g.x, 0), round(g.y, 0), round(g.z, 0)]),
       smokes: world.smokes.map((smoke) => [round(smoke.x, 0), round(smoke.y, 0), Math.ceil(smoke.left * 10)]),
+      broken: this.broken(world),
       events: this.recent.flat(),
     };
     this.recent.push([]);
@@ -133,6 +150,7 @@ export function applyRemote(fighter: Fighter, remote: RemoteControls): void {
   controls.fire = remote.fire === true;
   controls.reload ||= remote.reload === true;
   fighter.light = remote.light === true;
+  equip(fighter, gunOf(number(remote.gun)).code);
   const pulls = number(remote.pulls);
   const tosses = number(remote.tosses);
   // Pierwsza wiadomość podaje tylko, od czego zacząć liczyć.
@@ -219,6 +237,8 @@ export class Mirror {
     });
     world.smokes = to.smokes.map(([x, y, left]) => ({ x, y, left: left / 10 }));
 
+    for (const cell of to.broken) crumble(world, cell);
+
     const known = new Map(world.fighters.map((fighter) => [fighter.id, fighter]));
     const before = new Map(from.fighters.map((row) => [row[0], row]));
     const gone = known;
@@ -241,9 +261,10 @@ export class Mirror {
 
   private place(fighter: Fighter, from: FighterRow, to: FighterRow, part: number, dt: number): void {
     const wasAlive = fighter.alive;
-    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths, blind, grenades] = to;
+    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths, blind, grenades, gun] = to;
     Object.assign(fighter, { human: (marks & HUMAN) > 0, alive: (marks & ALIVE) > 0, hp, ammo, kills, deaths });
     Object.assign(fighter, { reloading: reloading / 10, shield: shield / 10, respawnIn: respawnIn / 10, blind: blind / 10 });
+    fighter.gun = gunOf(gun);
     fighter.grenades = [Math.floor(grenades / 100), Math.floor(grenades / 10) % 10, grenades % 10];
 
     // Po powrocie do gry postać pojawia się w nowym miejscu, a nie sunie przez mapę.
@@ -296,7 +317,7 @@ export class Mirror {
       if (known.type === 'shot') {
         if (known.by === world.player) continue;
         known.by.sinceShot = 0;
-        world.bullets.push({ x: known.x, y: known.y, dx: known.dx, dy: known.dy, owner: known.by, left: 1450 });
+        fireBullets(world, known.by, known.x, known.y, Math.atan2(known.dy, known.dx));
       }
       if (known.type === 'hit') known.target.sinceHurt = 0;
       world.events.push(known);

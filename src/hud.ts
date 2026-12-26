@@ -1,4 +1,4 @@
-import { areEnemies, GRENADES, type GrenadeKind, MAGAZINE, MAX_HP, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { areEnemies, GRENADES, type GrenadeKind, MAX_HP, type Fighter, type World, type WorldEvent } from './game/world.ts';
 import { t } from './language.ts';
 import { LOOKS } from './view/figures.ts';
 
@@ -58,7 +58,7 @@ export class Hud {
     this.bar.style.scale = `${hp / MAX_HP} 1`;
     this.root.classList.toggle('weak', player.alive && hp <= 35);
     this.write(this.hp, String(hp));
-    this.write(this.ammo, player.reloading > 0 ? t({ pl: 'Przeładowanie…', en: 'Reloading…' }) : `${player.ammo} / ${MAGAZINE}`);
+    this.write(this.ammo, player.reloading > 0 ? t({ pl: 'Przeładowanie…', en: 'Reloading…' }) : `${player.ammo} / ${player.gun.magazine}`);
     const left = player.grenades[GRENADES.indexOf(kind)] ?? 0;
     this.write(this.grenadesLeft, String(left));
     this.write(this.kindName, t(KIND_NAMES[kind]));

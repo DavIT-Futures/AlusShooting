@@ -1,4 +1,4 @@
-import { TILE, type GameMap, type Point } from './maps.ts';
+import { TILE, type Block, type GameMap, type Point } from './maps.ts';
 
 export const TREE_RADIUS = 27;
 
@@ -126,6 +126,21 @@ function corners(map: GameMap): Point[] {
   });
   cornersOf.set(map, list);
   return list;
+}
+
+/** Zamienia ścianę, skrzynię albo mebel w gruz, po którym można chodzić. Zwraca to, co tam stało. */
+export function breakCell(map: GameMap, cell: number): Block | null {
+  const block = map.block[cell];
+  const column = cell % map.columns;
+  const row = Math.floor(cell / map.columns);
+  // Mur dookoła mapy zostaje, żeby nikt z niej nie wyszedł.
+  if (column < 1 || row < 1 || column >= map.columns - 1 || row >= map.rows - 1) return null;
+  if (block !== 'wall' && block !== 'crate' && block !== 'furniture') return null;
+  map.block[cell] = null;
+  map.solid[cell] = map.opaque[cell] = false;
+  map.broken.set(cell, block);
+  cornersOf.delete(map);
+  return block;
 }
 
 /**

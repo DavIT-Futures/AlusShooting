@@ -42,13 +42,19 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
   ctx.lineWidth = 3;
   ctx.strokeStyle = OUTLINE;
 
-  // Karabin z latarką
+  // Broń z latarką
+  const { gun } = fighter;
+  const short = gun.tip - (gun.quiet ? 11 : 0) < 40;
+  const barrel = gun.quiet ? gun.tip - 11 : gun.tip;
   ctx.fillStyle = '#30364a';
-  box(ctx, 10 - recoil, -4, 34, 8, 2);
-  ctx.fillStyle = '#4d566f';
-  box(ctx, 14 - recoil, -6, 13, 12, 3);
+  box(ctx, 10 - recoil, -4, barrel - 10, 8, 2);
+  if (gun.quiet) box(ctx, barrel - recoil, -5, 11, 10, 2);
+  if (!short) {
+    ctx.fillStyle = gun.id === 'shotgun' || gun.id === 'sniper' ? '#8a5a30' : '#4d566f';
+    box(ctx, 14 - recoil, gun.id === 'heavy' ? -8 : -6, gun.id === 'heavy' ? 19 : 13, gun.id === 'heavy' ? 16 : 12, 3);
+  }
   ctx.fillStyle = fighter.light ? '#fff0b0' : '#8a93a8';
-  box(ctx, 30 - recoil, 4, 9, 6, 2);
+  box(ctx, (short ? 24 : 30) - recoil, 4, 9, 6, 2);
 
   // Plecak, ramiona i ręce
   ctx.fillStyle = look.dark;
@@ -105,7 +111,7 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
  */
 export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, dark: number, clock: number): void {
   const look = LOOKS[fighter.look % LOOKS.length]!;
-  const { controls, x, y } = fighter;
+  const { controls, gun, x, y } = fighter;
   const moving = fighter.speed > 10;
   const step = Math.sin(fighter.walked * 0.065) * (moving ? 9 : 0);
   const recoil = Math.max(0, 1 - fighter.sinceShot / 0.1) * 5;
@@ -143,12 +149,24 @@ export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, da
     if (z >= 20 && z <= 24) {
       thick(ctx, 2, -14, 25 - recoil, -3, 8, paint(look.shirt));
       thick(ctx, 2, 14, 15 - recoil, 4, 8, paint(look.shirt));
-      ctx.fillStyle = paint(z < 23 ? '#262b3d' : '#4d566f');
-      ctx.fillRect(8 - recoil, -3, z < 23 ? 36 : 22, 6);
+      const wide = gun.id === 'heavy' ? 9 : 6;
+      const barrel = gun.quiet ? gun.tip - 11 : gun.tip;
+      ctx.fillStyle = paint(z < 23 ? '#262b3d' : gun.id === 'shotgun' || gun.id === 'sniper' ? '#8a5a30' : '#4d566f');
+      ctx.fillRect(8 - recoil, -wide / 2, (z < 23 ? barrel : barrel * 0.62) - 8, wide);
+      if (gun.quiet) {
+        ctx.fillStyle = paint('#3a4259');
+        ctx.fillRect(barrel - recoil, -4, 11, 8);
+      }
       ctx.fillStyle = paint('#f3c79b');
       ellipse(ctx, 26 - recoil, -3, 4.5, 4.5);
       ellipse(ctx, 16 - recoil, 4, 4.5, 4.5);
     }
+  }
+
+  if (gun.id === 'sniper') {
+    layer(28 + bounce, fighter.aim);
+    ctx.fillStyle = paint('#1d2130');
+    ctx.fillRect(14 - recoil, -2.5, 14, 5);
   }
 
   for (let z = 29; z <= 41; z += 2) {

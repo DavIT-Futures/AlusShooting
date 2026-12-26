@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canSee, cellCenter, findPath, lightShape, raycast } from '../src/game/geometry.ts';
+import { gunCode, GUNS, gunOf } from '../src/game/guns.ts';
 import { MAPS, TILE } from '../src/game/maps.ts';
 import { applyRemote, Mirror, Recorder } from '../src/net/mirror.ts';
-import { addHuman, createWorld, handToBot, isVisible, laserOf, update, type Config, type World } from '../src/game/world.ts';
+import { addHuman, createWorld, equip, handToBot, isVisible, laserOf, update, type Config, type World } from '../src/game/world.ts';
 
 const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5 };
 
@@ -31,7 +32,7 @@ for (const map of MAPS) {
         run(world, 90, () => {
           for (const f of world.fighters) {
             const cell = Math.floor(f.y / TILE) * map.columns + Math.floor(f.x / TILE);
-            assert.equal(map.solid[cell], false);
+            assert.equal(world.map.solid[cell], false);
           }
         });
         const kills = world.fighters.reduce((sum, f) => sum + f.kills, 0);
@@ -110,7 +111,7 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   for (let i = 0; i < 60 * 30; i++) {
     if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: Math.sin(i / 50), moveY: 0, aim: i / 60, fire: true });
     const own = mirror.world.player?.controls;
-    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] });
+    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0], gun: 0 });
     update(host, 1 / 60);
     // Tak jak na łączu: wiadomość to tekst, a stan idzie co trzecią klatkę.
     recorder.note(host.events);
@@ -170,13 +171,13 @@ test('jedno naciśnięcie to jeden strzał, a w środek głowy boli bardziej', (
   const { world, player, enemy } = duel(3);
   player.controls.pulls = 1;
   run(world, 1);
-  assert.equal(player.ammo, 23);
+  assert.equal(player.ammo, 11);
   assert.ok(enemy.hp < 65, `życie ${enemy.hp}`);
   const side = duel(3);
   side.player.y += 14;
   side.player.controls.pulls = 1;
   run(side.world, 1);
-  assert.equal(side.enemy.hp, 82);
+  assert.equal(side.enemy.hp, 76);
 });
 
 test('granat wybuchowy rani, oślepiający oślepia, a dymny zasłania', () => {
@@ -203,11 +204,61 @@ test('granat wybuchowy rani, oślepiający oślepia, a dymny zasłania', () => {
 test('zgubione wiadomości nie zjadają strzałów z przycisku', () => {
   const world = createWorld(base, ['Tata', 'Aluś']);
   const remote = world.fighters[1]!;
-  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, toss: [0, 0, 0] as [number, number, number] };
+  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0 };
   applyRemote(remote, { ...message, pulls: 40 });
   assert.equal(remote.controls.pulls, 0);
   applyRemote(remote, { ...message, pulls: 41 });
   applyRemote(remote, { ...message, pulls: 43 });
   applyRemote(remote, { ...message, pulls: 43 });
   assert.equal(remote.controls.pulls, 3);
+});
+
+test('każda broń strzela, a dodatki ją zmieniają', () => {
+  for (const { id, pellets } of GUNS) {
+    const { world, player, enemy } = duel(3);
+    equip(player, gunCode(id));
+    assert.equal(player.gun.id, id);
+    player.controls.pulls = 1;
+    update(world, 1 / 60);
+    assert.equal(world.bullets.length, pellets, id);
+    run(world, 0.5);
+    assert.ok(enemy.hp < 100 || !enemy.alive, id);
+  }
+  const plain = gunOf(gunCode('rifle'));
+  const best = gunOf(gunCode('rifle', ['magazine', 'barrel', 'stock', 'silencer']));
+  assert.ok(best.magazine > plain.magazine && best.damage > plain.damage && best.bloom < plain.bloom && best.quiet);
+  assert.equal(gunOf(NaN).id, 'pistol');
+  assert.equal(gunOf(9999).id, 'pistol');
+});
+
+test('kupiona w czasie walki broń czeka do powrotu do gry', () => {
+  const { world, player } = duel(3);
+  player.controls.pulls = 1;
+  run(world, 0.2);
+  equip(player, gunCode('smg'));
+  assert.equal(player.gun.id, 'pistol');
+  player.alive = false;
+  player.respawnIn = 0;
+  run(world, 0.1);
+  assert.equal(player.gun.id, 'smg');
+});
+
+test('wybuch rozwala ściany do końca meczu, na obu telefonach i tylko w tym meczu', () => {
+  const world = createWorld({ ...base, opponents: 0 }, ['Tata', 'Aluś']);
+  const { map } = world;
+  const inside = map.block.findIndex((block, cell) => block === 'wall' && cell % map.columns > 2 && cell > map.columns * 3 && !map.solid[cell + map.columns]);
+  const { x, y } = cellCenter(map, inside + map.columns);
+  const mirror = new Mirror(createWorld(base, []), 1);
+  const recorder = new Recorder(0);
+  world.grenades.push({ id: 99, kind: 'frag', x, y: y - 10, z: 0, vx: 0, vy: 0, vz: 0, fuse: 0.01, owner: world.fighters[0]! });
+  for (let i = 0; i < 60; i++) {
+    run(world, 0.05);
+    mirror.receive(recorder.take(world));
+    for (let j = 0; j < 3; j++) mirror.update(1 / 60);
+  }
+  assert.equal(map.solid[inside], false);
+  assert.deepEqual([...mirror.world.map.broken.keys()].sort(), [...map.broken.keys()].sort());
+  // Mur dookoła mapy zostaje, a następny mecz zaczyna się z całą mapą.
+  for (let column = 0; column < map.columns; column++) assert.ok(map.solid[column]);
+  assert.equal(createWorld(base).map.solid[inside], true);
 });

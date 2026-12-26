@@ -3,15 +3,16 @@ import '@fontsource/rubik/500.css';
 import '@fontsource/rubik/700.css';
 import './style.css';
 import { SystemBars } from '@capacitor/core';
-import { addHuman, createWorld, GRENADES, handToBot, update, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { addHuman, createWorld, equip, GRENADES, handToBot, update, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { cellCenter } from './game/geometry.ts';
 import { MAPS } from './game/maps.ts';
 import { Hud } from './hud.ts';
 import { Input } from './input.ts';
 import { t } from './language.ts';
-import { Menu } from './menu.ts';
+import { cash, Menu, verdict } from './menu.ts';
 import { applyRemote, Mirror, Recorder, type RemoteControls } from './net/mirror.ts';
 import { GuestRoom, HostRoom } from './net/room.ts';
-import { change, settings } from './settings.ts';
+import { change, chosenGun, settings } from './settings.ts';
 import { sound } from './sound.ts';
 import { confirmStarted, watchForUpdates } from './updates.ts';
 import { Minimap } from './view/minimap.ts';
@@ -28,6 +29,14 @@ let focus: Fighter = world.fighters[0]!;
 /** Otwarte menu w czasie gry. Gdy gramy razem, gra pod spodem idzie dalej. */
 let paused = false;
 let resultsIn = 0;
+/** Pieniądze zarobione w tym meczu. */
+let earned = 0;
+const KILL_PAY = 50;
+const HEADSHOT_PAY = 25;
+const WIN_PAY = 300;
+const WAVE_PAY = 60;
+/** Na trudniejszym poziomie płacą więcej. */
+const PAY_FOR = { easy: 1, normal: 1.4, hard: 2 };
 
 /** Gra razem: ten telefon albo założył grę, albo do niej dołączył. */
 const SEND_EVERY = 1 / 20;
@@ -60,6 +69,7 @@ function begin(next: World): void {
   focus = next.player ?? next.fighters[0] ?? focus;
   paused = false;
   resultsIn = 1.6;
+  earned = 0;
   recorder = new Recorder(++gameNumber);
   reloadRepeats = 0;
   renderer.reset(focus);
@@ -173,6 +183,19 @@ function stayAwake(): void {
   navigator.wakeLock?.request('screen').catch(() => {});
 }
 
+function earn(amount: number): number {
+  const pay = Math.round((amount * PAY_FOR[world.config.difficulty]) / 5) * 5;
+  earned += pay;
+  change({ money: settings.money + pay });
+  return pay;
+}
+
+/** Premia za wynik całego meczu. */
+function payForMatch(player: Fighter): number {
+  if (world.config.mode === 'survival') return earn(WAVE_PAY * Math.max(0, world.wave - 1));
+  return verdict(world, player).won ? earn(WIN_PAY) : 0;
+}
+
 function pause(): void {
   if (!world.player || paused || world.over) return;
   paused = true;
@@ -231,7 +254,7 @@ function playSound(event: WorldEvent, player: Fighter): void {
   switch (event.type) {
     case 'shot': {
       const distance = Math.hypot(event.x - player.x, event.y - player.y);
-      sound.shot(Math.max(0, 1 - distance / 1100) ** 1.5);
+      sound.shot(Math.max(0, 1 - distance / 1100) ** 1.5, event.by.gun);
       break;
     }
     case 'hit':
@@ -240,7 +263,11 @@ function playSound(event: WorldEvent, player: Fighter): void {
       break;
     case 'out':
       if (event.target === player) sound.down();
-      else if (event.by === player) sound.out();
+      else if (event.by === player) {
+        sound.out();
+        const pay = earn(KILL_PAY + (event.head ? HEADSHOT_PAY : 0));
+        renderer.label(event.target, (event.head ? t({ pl: 'W głowę! ', en: 'Headshot! ' }) : '') + `+${cash(pay)}`);
+      }
       break;
     case 'toss':
       if (event.by === player) sound.toss();
@@ -248,6 +275,11 @@ function playSound(event: WorldEvent, player: Fighter): void {
     case 'blast':
       sound.blast(event.kind, Math.max(0, 1 - Math.hypot(event.x - player.x, event.y - player.y) / 1500));
       break;
+    case 'crumble': {
+      const { x, y } = cellCenter(world.map, event.cell);
+      sound.crumble(Math.max(0, 1 - Math.hypot(x - player.x, y - player.y) / 1200));
+      break;
+    }
     case 'reload':
       if (event.by === player) sound.reload();
       break;
@@ -275,7 +307,7 @@ function exchange(dt: number): void {
   sendIn = SEND_EVERY;
   if (guest && player) {
     const { moveX, moveY, aim, fire } = player.controls;
-    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, toss: lastToss };
+    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, toss: lastToss, gun: chosenGun() };
     guest.sendControls(controls);
   }
   if (host && player && host.guests.length > 0) host.sendState(recorder.take(world));
@@ -296,6 +328,7 @@ function step(dt: number): void {
       }
     } else input.clear();
     renderer.toss = input.preview;
+    if (world.player && !guest) equip(world.player, chosenGun());
     if (mirror) mirror.update(dt);
     else update(world, dt);
     const { player } = world;
@@ -322,7 +355,8 @@ function step(dt: number): void {
     resultsIn -= dt;
     if (resultsIn <= 0) {
       hud.root.hidden = true;
-      menu.results(world, player, guest !== null);
+      const bonus = payForMatch(player);
+      menu.results(world, player, guest !== null, { earned, bonus });
     }
   }
   if (!mirror || player) renderer.draw(world, focus, player, dt, paused && !host && !guest);

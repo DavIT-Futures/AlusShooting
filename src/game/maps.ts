@@ -48,6 +48,8 @@ export interface GameMap {
   medkits: Point[];
   /** Numery pól, na których można stanąć. */
   open: number[];
+  /** Rozwalone pola i to, co na nich stało. */
+  broken: Map<number, Block>;
 }
 
 const SOURCES: MapSource[] = [
@@ -229,6 +231,7 @@ function build(source: MapSource): GameMap {
     lamps: [],
     medkits: [],
     open: [],
+    broken: new Map(),
   };
   lines.forEach((line, row) => {
     if (line.length !== columns) throw new Error(`${source.id}: wiersz ${row} ma ${line.length} pól zamiast ${columns}`);
@@ -265,4 +268,9 @@ export const MAPS: GameMap[] = SOURCES.map(build);
 
 export function mapById(id: string): GameMap {
   return MAPS.find((map) => map.id === id) ?? MAPS[0]!;
+}
+
+/** Osobna mapa na jeden mecz, bo wybuchy ją zmieniają. */
+export function copyMap(map: GameMap): GameMap {
+  return { ...map, block: [...map.block], solid: [...map.solid], opaque: [...map.opaque], broken: new Map() };
 }

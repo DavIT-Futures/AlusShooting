@@ -142,9 +142,18 @@ export class Effects {
     }
   }
 
-  shot(x: number, y: number, aim: number): void {
-    this.sprays(3, aim, 0.35, 330, (vx, vy) => this.add('spark', x, y, GUN_HEIGHT, { vx, vy, color: '#ffd76a', size: 3, life: between(0.06, 0.14) }));
-    this.sprays(2, aim, 0.3, 90, (vx, vy) => this.barrelSmoke(x, y, vx, vy, 0.34));
+  /** Odłamki i kurz z rozwalonej ściany. */
+  crumble(x: number, y: number, color: string): void {
+    this.sprays(12, 0, Math.PI, 230, (vx, vy) =>
+      this.add('puff', x + between(-22, 22), y + between(-22, 22), between(8, 40), { vx, vy, vz: between(60, 240), gravity: 620, color, size: between(3.5, 5.8), drag: 1.4, life: between(0.7, 1.3) }),
+    );
+    this.sprays(6, 0, Math.PI, 70, (vx, vy) => this.add('puff', x, y, 14, { vx, vy, vz: 18, color: '#a9a39b', alpha: 0.55, size: between(20, 30), grow: 2, life: between(0.9, 1.7) }));
+  }
+
+  /** `flash` to siła broni: tłumik prawie nic nie zostawia. */
+  shot(x: number, y: number, aim: number, flash: number): void {
+    this.sprays(Math.round(3 * flash), aim, 0.35, 330, (vx, vy) => this.add('spark', x, y, GUN_HEIGHT, { vx, vy, color: '#ffd76a', size: 3, life: between(0.06, 0.14) }));
+    this.sprays(Math.ceil(1.6 * flash), aim, 0.3, 90, (vx, vy) => this.barrelSmoke(x, y, vx, vy, 0.34));
     // Łuska wylatuje w bok i upada.
     const side = aim + Math.PI / 2 + between(-0.4, 0.4);
     this.add('shell', x - Math.cos(aim) * 22, y - Math.sin(aim) * 22, GUN_HEIGHT, {

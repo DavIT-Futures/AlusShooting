@@ -13,6 +13,7 @@ export class Minimap {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly walls = document.createElement('canvas');
   private map: GameMap | null = null;
+  private broken = 0;
   private iso = false;
   private scale = 1;
 
@@ -22,8 +23,9 @@ export class Minimap {
   }
 
   private prepare(map: GameMap): void {
-    if (this.map === map && this.iso === (settings.view === 'iso')) return;
+    if (this.map === map && this.broken === map.broken.size && this.iso === (settings.view === 'iso')) return;
     this.map = map;
+    this.broken = map.broken.size;
     this.iso = settings.view === 'iso';
     // Z ukosa mapka jest obrócona tak samo jak gra.
     this.scale = PIXELS / (this.iso ? map.width + map.height : map.width);

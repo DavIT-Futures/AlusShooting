@@ -1,6 +1,6 @@
 import { canWalk, cellAt, cellCenter, findPath, wrapAngle } from './geometry.ts';
 import type { Point } from './maps.ts';
-import { areEnemies, FIGHTER_RADIUS, GRENADES, isVisible, MAGAZINE, type Fighter, type World } from './world.ts';
+import { areEnemies, FIGHTER_RADIUS, GRENADES, isVisible, type Fighter, type World } from './world.ts';
 
 const SKILL = {
   /** Czas reakcji (s), błąd celowania (rad), prędkość obrotu (rad/s), strzały w serii, przerwa między seriami (s) i co ile rzuca granat (s). */
@@ -94,7 +94,7 @@ export function think(world: World, bot: Fighter, brain: Brain, dt: number): voi
   }
 
   brain.seen = 0;
-  if (bot.ammo < MAGAZINE / 2) controls.reload = true;
+  if (bot.ammo < bot.gun.magazine / 2) controls.reload = true;
   walk(world, bot, brain, dt);
 }
 
@@ -110,7 +110,7 @@ function lookAround(world: World, bot: Fighter, brain: Brain): void {
     if (distance < nearestDistance && (inFront || distance < 110 || other === brain.target) && isVisible(world, bot, other)) {
       nearest = other;
       nearestDistance = distance;
-    } else if (other.sinceShot < 0.15 && distance < HEARING && brain.alertFor <= 0) {
+    } else if (other.sinceShot < 0.15 && distance < (other.gun.quiet ? HEARING / 3 : HEARING) && brain.alertFor <= 0) {
       brain.alertX = other.x;
       brain.alertY = other.y;
       brain.alertFor = 4;
@@ -138,10 +138,11 @@ function fight(bot: Fighter, brain: Brain, target: Fighter, skill: (typeof SKILL
   controls.aim = turn(bot.aim, wanted, skill.turn * dt);
 
   brain.pause -= dt;
-  if (brain.seen > skill.reaction && brain.pause <= 0 && Math.abs(wrapAngle(wanted - controls.aim)) < 0.08) {
+  if (brain.seen > skill.reaction && brain.pause <= 0 && distance < bot.gun.range && Math.abs(wrapAngle(wanted - controls.aim)) < 0.08) {
     controls.fire = true;
     if (bot.sinceShot === 0 || bot.cooldown <= 0) brain.shots++;
-    if (brain.shots > skill.burst) {
+    // Z wolnej broni nie strzela seriami.
+    if (brain.shots > (bot.gun.every > 0.3 ? 1 : skill.burst)) {
       brain.shots = 0;
       brain.pause = skill.pause * (0.6 + Math.random() * 0.8);
     }
@@ -157,7 +158,8 @@ function fight(bot: Fighter, brain: Brain, target: Fighter, skill: (typeof SKILL
     brain.strafeIn = 0.5 + Math.random() * 0.9;
     brain.strafe = Math.random() < 0.25 ? 0 : Math.random() < 0.5 ? -1 : 1;
   }
-  const forward = distance > 380 ? 0.8 : distance < 170 ? -0.8 : 0;
+  const far = Math.min(380, bot.gun.range * 0.55);
+  const forward = distance > far ? 0.8 : distance < far * 0.45 ? -0.8 : 0;
   controls.moveX = (dx * forward - dy * brain.strafe * 0.7) / distance;
   controls.moveY = (dy * forward + dx * brain.strafe * 0.7) / distance;
 }

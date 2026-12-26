@@ -1,10 +1,10 @@
 import type { Difficulty, ModeId, TimeOfDay } from '../settings.ts';
 import { newBrain, think, type Brain } from './bot.ts';
-import { canSee, cellAt, cellCenter, distanceToSegment, pushOut, raycast, rayCircle, wrapAngle } from './geometry.ts';
-import { mapById, TILE, type GameMap, type Point } from './maps.ts';
+import { breakCell, canSee, cellAt, cellCenter, distanceToSegment, pushOut, raycast, rayCircle, wrapAngle } from './geometry.ts';
+import { gunOf, type Gun } from './guns.ts';
+import { copyMap, mapById, TILE, type Block, type GameMap, type Point } from './maps.ts';
 
 export const FIGHTER_RADIUS = 20;
-export const MAGAZINE = 24;
 export const MAX_HP = 100;
 export const FLASHLIGHT_REACH = 560;
 export const FLASHLIGHT_HALF = 0.46;
@@ -13,19 +13,13 @@ export const LAMP_REACH = 250;
 
 const WALK_SPEED = 225;
 const BULLET_SPEED = 1500;
-const BULLET_DAMAGE = 18;
 /** Słabsi przeciwnicy zadają też mniejsze obrażenia, żeby gracz miał czas zareagować. */
-const BOT_DAMAGE = { easy: 7, normal: 11, hard: 16 };
-const FIRE_EVERY = 0.13;
+const BOT_POWER = { easy: 0.35, normal: 0.55, hard: 0.8 };
+/** Bronie botów, od początku listy `GUNS`. Pistolet jest częstszy. */
+const BOT_GUNS = { easy: [0, 0, 0, 1, 2], normal: [0, 0, 1, 2, 3, 4], hard: [0, 1, 2, 3, 4, 5, 6] };
 /** Pocisk, który przejdzie tak blisko środka ludzika, trafia w głowę. */
 const HEAD_RADIUS = 6;
-/** Pojedyncze strzały są celne, a długa seria coraz bardziej rozrzuca. */
-const LEAST_SPREAD = 0.008;
-const HEAT_SPREAD = 0.085;
-const HEAT_PER_SHOT = 0.2;
 const COOLING = 2;
-const RELOAD_TIME = 1.4;
-const MUZZLE = 40;
 const LASER_REACH = 1500;
 const RESPAWN_TIME = 2.5;
 const SHIELD_TIME = 1.6;
@@ -40,6 +34,8 @@ export const GRENADES_PER_LIFE = 2;
 export const MOST_REACH = 430;
 export const BLAST_REACH = 170;
 const BLAST_DAMAGE = 115;
+/** Tak blisko wybuchu ściana, skrzynia albo mebel się rozwala. */
+const BREAK_REACH = 75;
 const FLASH_REACH = 430;
 export const SMOKE_REACH = 130;
 export const SMOKE_TIME = 9;
@@ -124,7 +120,11 @@ export interface Fighter extends Point {
   /** Czas od ostatniego strzału i od ostatniego trafienia. */
   sinceShot: number;
   sinceHurt: number;
-  damage: number;
+  gun: Gun;
+  /** Numer broni, którą weźmie po powrocie do gry. */
+  nextGun: number;
+  /** Jaką część siły broni ma ten zawodnik. */
+  power: number;
   kills: number;
   deaths: number;
 }
@@ -149,6 +149,7 @@ export type WorldEvent =
   | { type: 'toss'; by: Fighter }
   /** `kind` to numer z `GRENADES`. */
   | { type: 'blast'; kind: number; x: number; y: number }
+  | { type: 'crumble'; cell: number; block: Block }
   | { type: 'spawn'; who: Fighter }
   | { type: 'heal'; who: Fighter }
   | { type: 'wave'; number: number }
@@ -186,7 +187,7 @@ const NAMES = ['Kefir', 'Pestka', 'Bigos', 'Żbik', 'Kluska', 'Turbo', 'Ogórek'
 
 /** `humans` to imiona ludzi, a pierwszy z nich gra przy tym telefonie. Bez nich grają same boty, na przykład w tle menu. */
 export function createWorld(config: Config, humans: string[] = ['']): World {
-  const map = mapById(config.map);
+  const map = copyMap(mapById(config.map));
   const world: World = {
     map,
     config,
@@ -241,7 +242,7 @@ export function handToBot(world: World, fighter: Fighter): void {
   }
   fighter.human = false;
   fighter.brain = newBrain();
-  fighter.damage = BOT_DAMAGE[world.config.difficulty];
+  fighter.power = BOT_POWER[world.config.difficulty];
 }
 
 type Identity = Pick<Fighter, 'id' | 'name' | 'team' | 'look' | 'human'>;
@@ -254,7 +255,22 @@ function addFighter(world: World, identity: Identity): Fighter {
   return fighter;
 }
 
+/** Zmienia broń. Kto już strzelał, dostanie ją dopiero po powrocie do gry. */
+export function equip(fighter: Fighter, code: number): void {
+  if (fighter.nextGun === code) return;
+  fighter.nextGun = code;
+  if (fighter.sinceShot < 99) return;
+  fighter.gun = gunOf(code);
+  fighter.ammo = fighter.gun.magazine;
+}
+
+function randomGun(world: World): Gun {
+  const choice = BOT_GUNS[world.config.difficulty];
+  return gunOf(choice[Math.floor(Math.random() * choice.length)]! * 16);
+}
+
 export function createFighter(world: World, identity: Identity): Fighter {
+  const gun = identity.human ? gunOf(0) : randomGun(world);
   return {
     ...identity,
     brain: identity.human ? null : newBrain(),
@@ -269,7 +285,7 @@ export function createFighter(world: World, identity: Identity): Fighter {
     alive: true,
     respawnIn: 0,
     shield: 0,
-    ammo: MAGAZINE,
+    ammo: gun.magazine,
     reloading: 0,
     cooldown: 0,
     light: world.config.time === 'night',
@@ -280,7 +296,9 @@ export function createFighter(world: World, identity: Identity): Fighter {
     remoteTosses: -1,
     sinceShot: 99,
     sinceHurt: 99,
-    damage: identity.human ? BULLET_DAMAGE : BOT_DAMAGE[world.config.difficulty],
+    gun,
+    nextGun: gun.code,
+    power: identity.human ? 1 : BOT_POWER[world.config.difficulty],
     kills: 0,
     deaths: 0,
   };
@@ -313,7 +331,8 @@ function spawn(world: World, fighter: Fighter): void {
   const { x, y } = cellCenter(map, best);
   fighter.safe = { x, y };
   const aim = Math.atan2(map.height / 2 - y, map.width / 2 - x);
-  Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: MAGAZINE, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99, heat: 0, blind: 0 });
+  fighter.gun = fighter.human ? gunOf(fighter.nextGun) : randomGun(world);
+  Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: fighter.gun.magazine, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99, heat: 0, blind: 0 });
   fighter.grenades = GRENADES.map(() => GRENADES_PER_LIFE);
   Object.assign(fighter.controls, { fire: false, pulls: 0, toss: null });
   fighter.shield = fighter.human || config.mode !== 'survival' ? SHIELD_TIME : 0;
@@ -351,7 +370,7 @@ export function isVisible(world: World, viewer: Fighter, other: Fighter): boolea
   const dx = other.x - viewer.x;
   const dy = other.y - viewer.y;
   const distance = Math.hypot(dx, dy);
-  if (distance < GLOW_REACH || other.light || other.sinceShot < 0.25) return true;
+  if (distance < GLOW_REACH || other.light || (other.sinceShot < 0.25 && !other.gun.quiet)) return true;
   if (viewer.light && distance < FLASHLIGHT_REACH * 0.9 && Math.abs(wrapAngle(Math.atan2(dy, dx) - viewer.aim)) < FLASHLIGHT_HALF) return true;
   return world.map.lamps.some((lamp) => Math.hypot(lamp.x - other.x, lamp.y - other.y) < LAMP_REACH * 0.8 && canSee(world.map, lamp, other));
 }
@@ -405,9 +424,10 @@ export function moveFighter(fighter: Fighter, dt: number): void {
   const { controls } = fighter;
   const push = Math.hypot(controls.moveX, controls.moveY);
   const scale = push > 1 ? 1 / push : 1;
-  fighter.speed = Math.min(1, push) * WALK_SPEED;
-  fighter.x += controls.moveX * scale * WALK_SPEED * dt;
-  fighter.y += controls.moveY * scale * WALK_SPEED * dt;
+  const pace = WALK_SPEED * fighter.gun.pace;
+  fighter.speed = Math.min(1, push) * pace;
+  fighter.x += controls.moveX * scale * pace * dt;
+  fighter.y += controls.moveY * scale * pace * dt;
   fighter.walked += fighter.speed * dt;
   fighter.aim = wrapAngle(controls.aim);
   fighter.shield = Math.max(0, fighter.shield - dt);
@@ -419,16 +439,16 @@ export function moveFighter(fighter: Fighter, dt: number): void {
 }
 
 function useGun(world: World, fighter: Fighter, dt: number): void {
-  const { controls } = fighter;
+  const { controls, gun } = fighter;
   fighter.cooldown -= dt;
   if (fighter.reloading > 0) {
     fighter.reloading -= dt;
     controls.pulls = 0;
     if (fighter.reloading > 0) return;
-    fighter.ammo = MAGAZINE;
+    fighter.ammo = gun.magazine;
   }
-  if (fighter.ammo === 0 || (controls.reload && fighter.ammo < MAGAZINE)) {
-    fighter.reloading = RELOAD_TIME;
+  if (fighter.ammo === 0 || (controls.reload && fighter.ammo < gun.magazine)) {
+    fighter.reloading = gun.reload;
     controls.reload = false;
     world.events.push({ type: 'reload', by: fighter });
     return;
@@ -439,20 +459,29 @@ function useGun(world: World, fighter: Fighter, dt: number): void {
 
 /** Oddaje strzał, jeśli ktoś trzyma spust albo nacisnął przycisk, a broń jest gotowa. */
 export function shoot(world: World, fighter: Fighter): void {
-  const { controls } = fighter;
+  const { controls, gun } = fighter;
   if (!(controls.fire || controls.pulls > 0) || fighter.cooldown > 0) return;
   if (!controls.fire) controls.pulls--;
   // Reszta z poprzedniej klatki sprawia, że seria idzie równo niezależnie od liczby klatek.
-  fighter.cooldown = FIRE_EVERY + Math.max(-0.03, fighter.cooldown);
+  fighter.cooldown = gun.every + Math.max(-0.03, fighter.cooldown);
   fighter.ammo--;
   fighter.sinceShot = 0;
   fighter.shield = 0;
-  const angle = fighter.aim + (Math.random() + Math.random() - 1) * (LEAST_SPREAD + HEAT_SPREAD * fighter.heat);
-  fighter.heat = Math.min(1, fighter.heat + HEAT_PER_SHOT);
+  const angle = fighter.aim + (Math.random() + Math.random() - 1) * (gun.pellets > 1 ? 0 : gun.spread + gun.bloom * fighter.heat);
+  fighter.heat = Math.min(1, fighter.heat + gun.kick);
+  fireBullets(world, fighter, fighter.x, fighter.y, angle);
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
-  world.bullets.push({ x: fighter.x, y: fighter.y, dx, dy, owner: fighter, left: LASER_REACH });
-  world.events.push({ type: 'shot', by: fighter, x: fighter.x + dx * MUZZLE, y: fighter.y + dy * MUZZLE, dx, dy });
+  world.events.push({ type: 'shot', by: fighter, x: fighter.x + dx * gun.tip, y: fighter.y + dy * gun.tip, dx, dy });
+}
+
+/** Strzelba wyrzuca kilka pocisków naraz, każdy trochę w inną stronę. */
+export function fireBullets(world: World, owner: Fighter, x: number, y: number, aim: number): void {
+  const { pellets, spread, range } = owner.gun;
+  for (let i = 0; i < pellets; i++) {
+    const angle = pellets === 1 ? aim : aim + ((i + Math.random()) / pellets - 0.5) * 2 * spread;
+    world.bullets.push({ x, y, dx: Math.cos(angle), dy: Math.sin(angle), owner, left: range });
+  }
 }
 
 function throwGrenade(world: World, fighter: Fighter): void {
@@ -521,10 +550,28 @@ function explode(world: World, grenade: Grenade): void {
       const looking = Math.abs(wrapAngle(Math.atan2(y - target.y, x - target.x) - target.aim)) < 1.5;
       target.blind = Math.max(target.blind, (0.7 + 2.6 * power) * (looking ? 1 : 0.5));
     } else {
-      const strength = (target === owner ? 0.5 : 1) * (owner.human ? 1 : owner.damage / BULLET_DAMAGE);
+      const strength = (target === owner ? 0.5 : 1) * owner.power;
       hurt(world, target, owner, (12 + BLAST_DAMAGE * power) * strength, false, target.x, target.y);
     }
   }
+  // Ściana jeszcze chroni przed tym wybuchem, a dopiero potem się rozpada.
+  if (kind === 'frag') breakAround(world, x, y);
+}
+
+function breakAround(world: World, x: number, y: number): void {
+  const { map } = world;
+  for (let row = Math.floor((y - BREAK_REACH) / TILE); row * TILE < y + BREAK_REACH; row++) {
+    for (let column = Math.floor((x - BREAK_REACH) / TILE); column * TILE < x + BREAK_REACH; column++) {
+      const dx = x - Math.max(column * TILE, Math.min(x, (column + 1) * TILE));
+      const dy = y - Math.max(row * TILE, Math.min(y, (row + 1) * TILE));
+      if (Math.hypot(dx, dy) < BREAK_REACH) crumble(world, row * map.columns + column);
+    }
+  }
+}
+
+export function crumble(world: World, cell: number): void {
+  const block = breakCell(world.map, cell);
+  if (block) world.events.push({ type: 'crumble', cell, block });
 }
 
 /** Postacie nie wchodzą na siebie ani w ściany. */
@@ -595,7 +642,8 @@ function hit(world: World, bullet: Bullet, target: Fighter): void {
   const by = bullet.owner;
   const miss = Math.abs((target.x - bullet.x) * bullet.dy - (target.y - bullet.y) * bullet.dx);
   const head = miss < HEAD_RADIUS;
-  hurt(world, target, by, by.damage * (head ? (by.human ? 2.3 : 1.4) : 1), head, bullet.x, bullet.y);
+  const more = by.gun.pellets > 1 ? 1.3 : by.human ? 2.3 : 1.4;
+  hurt(world, target, by, by.gun.damage * by.power * (head ? more : 1), head, bullet.x, bullet.y);
 }
 
 function hurt(world: World, target: Fighter, by: Fighter, damage: number, isHead: boolean, x: number, y: number): void {
