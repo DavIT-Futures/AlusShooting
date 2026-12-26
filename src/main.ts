@@ -9,7 +9,7 @@ import { Hud } from './hud.ts';
 import { Input } from './input.ts';
 import { t } from './language.ts';
 import { Menu } from './menu.ts';
-import { applyRemote, flatten, Mirror, takeSnapshot, type RemoteControls } from './net/mirror.ts';
+import { applyRemote, Mirror, Recorder, type RemoteControls } from './net/mirror.ts';
 import { GuestRoom, HostRoom } from './net/room.ts';
 import { change, settings } from './settings.ts';
 import { sound } from './sound.ts';
@@ -30,13 +30,15 @@ let paused = false;
 let resultsIn = 0;
 
 /** Gra razem: ten telefon albo założył grę, albo do niej dołączył. */
-const SEND_EVERY = 1 / 30;
+const SEND_EVERY = 1 / 20;
 let host: HostRoom | null = null;
 let guest: GuestRoom | null = null;
 let mirror: Mirror | null = null;
 let sendIn = 0;
-let unsent: ReturnType<typeof flatten> = [];
-let reloadWanted = false;
+let recorder = new Recorder(0);
+let gameNumber = Math.floor(Math.random() * 1e6);
+/** Ile razy jeszcze powtórzyć prośbę o przeładowanie, bo pojedyncza wiadomość może zginąć. */
+let reloadRepeats = 0;
 
 const menu = new Menu(find('#menu'), { play, resume, quit, hostGame, joinGame, leave, planChanged: () => host?.sendRoom() });
 const input = new Input(find('#hud'), find('.stick.move'), find('.stick.aim'), { light: toggleLight, pause: togglePause });
@@ -54,8 +56,8 @@ function begin(next: World): void {
   focus = next.player ?? next.fighters[0] ?? focus;
   paused = false;
   resultsIn = 1.6;
-  unsent = [];
-  reloadWanted = false;
+  recorder = new Recorder(++gameNumber);
+  reloadRepeats = 0;
   renderer.reset(focus);
   input.clear();
 }
@@ -80,7 +82,7 @@ function play(): void {
   const config = plan();
   begin(createWorld(config, host?.names ?? ['']));
   // Imiona i postacie są w tej samej kolejności, a pierwsza należy do tego telefonu.
-  host?.guests.forEach((other, i) => host!.start(other, config, world.fighters[i + 1]!.id));
+  host?.guests.forEach((other, i) => host!.start(other, config, world.fighters[i + 1]!.id, gameNumber));
   showGame();
 }
 
@@ -109,7 +111,7 @@ async function hostGame(name: string): Promise<void> {
     joined(other) {
       if (world.player) {
         // Gra już trwa, więc nowy gracz od razu do niej wchodzi.
-        host!.start(other, world.config, addHuman(world, other.name).id);
+        host!.start(other, world.config, addHuman(world, other.name).id, gameNumber);
       } else menu.setup(host);
     },
     left(other) {
@@ -139,9 +141,9 @@ async function joinGame(code: string, name: string): Promise<void> {
       show = () => menu.waiting(names, chosen);
       if (!mirror) show();
     },
-    start(config, you) {
+    start(config, you, game) {
       const next = createWorld(config, []);
-      mirror = new Mirror(next, you);
+      mirror = new Mirror(next, you, game);
       begin(next);
       showGame();
     },
@@ -152,10 +154,10 @@ async function joinGame(code: string, name: string): Promise<void> {
       begin(demo());
       show();
     },
-    closed() {
+    closed(details) {
       leave();
       // Kod jest już wpisany, więc wystarczy dotknąć „Dołącz”.
-      menu.together(t({ pl: 'Połączenie się urwało. Dotknij „Dołącz”, żeby wrócić.', en: 'The connection was lost. Tap “Join” to come back.' }), code);
+      menu.together(t({ pl: 'Połączenie się urwało. Dotknij „Dołącz”, żeby wrócić.', en: 'The connection was lost. Tap “Join” to come back.' }) + ` (${details})`, code);
     },
   });
   stayAwake();
@@ -171,7 +173,7 @@ function pause(): void {
   paused = true;
   input.clear();
   world.player.controls = { ...world.player.controls, moveX: 0, moveY: 0, fire: false };
-  menu.pause(host !== null || guest !== null, host);
+  menu.pause(host !== null || guest !== null, host, (host ?? guest)?.describe());
 }
 
 function resume(): void {
@@ -253,18 +255,17 @@ function playSound(event: WorldEvent, player: Fighter): void {
 /** Drugi telefon wysyła tylko ruchy, a pierwszy stan całej gry. */
 function exchange(dt: number): void {
   const { player } = world;
-  if (guest && player) reloadWanted ||= player.controls.reload;
-  if (host && player && host.guests.length > 0) unsent.push(...flatten(world.events));
+  if (guest && player?.controls.reload) reloadRepeats = 5;
+  if (host && player && host.guests.length > 0) recorder.note(world.events);
   sendIn -= dt;
   if (sendIn > 0) return;
   sendIn = SEND_EVERY;
   if (guest && player) {
     const { moveX, moveY, aim, fire } = player.controls;
-    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadWanted, light: player.light };
+    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light };
     guest.sendControls(controls);
-    reloadWanted = false;
   }
-  if (host && player && host.guests.length > 0 && host.sendState(takeSnapshot(world, unsent))) unsent = [];
+  if (host && player && host.guests.length > 0) host.sendState(recorder.take(world));
 }
 
 function step(dt: number): void {
@@ -288,7 +289,7 @@ function step(dt: number): void {
     world.events.length = 0;
     if (player) hud.update(world, player);
     minimap.draw(world);
-    if (mirror && mirror.silence > 2 && !world.over) hud.say(t({ pl: 'Czekam na drugi telefon…', en: 'Waiting for the other phone…' }));
+    if (mirror && mirror.silence > 2 && !world.over) hud.say(t({ pl: 'Czekam na drugi telefon…', en: 'Waiting for the other phone…' }), guest?.describe());
   }
   const { player } = world;
   if (!player && !focus.alive) focus = world.fighters.find((fighter) => fighter.alive) ?? focus;

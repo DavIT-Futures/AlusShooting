@@ -57,6 +57,9 @@ h1, h2, .button, .score b, .notice { font-family: 'Russo One', Rubik, sans-serif
 
 .notice { left: 0; right: 0; top: 24%; text-align: center; font-size: 2rem; text-shadow: 0 2px 10px #000; }
 
+.notice::after { content: attr(data-details); display: block; color: var(--soft); font: 500 0.8rem Rubik, sans-serif; }
+.box .details { font-size: 0.8rem; }
+
 .stick { bottom: calc(var(--bottom) + 0.75rem); width: var(--stick); height: var(--stick); border: 3px solid rgba(238, 241, 251, 0.45); border-radius: 50%; background: rgba(10, 13, 28, 0.28); opacity: 0.7; }
 .stick.held { opacity: 1; }
 .stick i { position: absolute; inset: 27%; border-radius: 50%; background: rgba(238, 241, 251, 0.75); }

@@ -25,6 +25,7 @@ npm run dev
 - `src/view/`: rysowanie map, postaci, światła i lasera.
 - `src/input.ts`: gałki dotykowe, klawiatura i mysz.
 - `src/net/room.ts`: łączenie telefonów kodem gry ([PeerJS](https://peerjs.com), WebRTC). Po zmianie wiadomości zwiększ `PROTOCOL`.
+- `src/net/link.ts` i `src/net/relay.ts`: dwie drogi między telefonami naraz. Gdy bezpośrednia ucichnie, dane idą zaszyfrowane przez publiczne serwery MQTT (EMQX i HiveMQ).
 - `src/net/mirror.ts`: stan gry wysyłany z pierwszego telefonu i jego kopia na pozostałych.
 - `src/menu.ts` i `src/hud.ts`: ekrany menu i napisy w czasie gry.
 - `src/language.ts`: języki. Każdy napis podaj w obu: `t({ pl: 'Graj', en: 'Play' })`.

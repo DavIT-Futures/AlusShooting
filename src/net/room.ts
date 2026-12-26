@@ -1,28 +1,19 @@
 import type { DataConnection, Peer, PeerOptions } from 'peerjs';
 import type { Config } from '../game/world.ts';
+import { Link } from './link.ts';
 import type { RemoteControls, Snapshot } from './mirror.ts';
 
 /** Zwiększ po każdej zmianie wiadomości, żeby telefony z różnymi wersjami gry się nie łączyły. */
-const PROTOCOL = 2;
+const PROTOCOL = 3;
 export const MOST_PLAYERS = 4;
 const CODE_LENGTH = 5;
 const CONNECT_TIMEOUT = 15_000;
-/**
- * Telefony co sekundę dają sobie znak. Zerwane łącze czasem samo tego nie zgłasza,
- * więc po tylu sekundach ciszy uznajemy, że drugiego telefonu już nie ma.
- */
-const SIGN_EVERY = 1000;
-const MOST_MISSED = 12;
-/** Gdy łącze nie nadąża, pomija stan gry zamiast ustawiać go w coraz dłuższej kolejce. */
-const MOST_WAITING_BYTES = 40_000;
-
 type FromHost =
   | { type: 'room'; names: string[]; plan: Config }
-  | { type: 'sign' }
-  | { type: 'start'; config: Config; you: number }
-  | { type: 'state'; state: Snapshot }
+  /** `game` odróżnia stany tej gry od spóźnionych stanów poprzedniej. */
+  | { type: 'start'; config: Config; you: number; game: number }
   | { type: 'lobby' };
-type FromGuest = { type: 'hello'; name: string } | { type: 'begin' } | { type: 'sign' } | { type: 'controls'; controls: RemoteControls };
+type FromGuest = { type: 'hello'; name: string } | { type: 'begin' };
 
 export type RoomError = 'not-found' | 'full' | 'offline';
 
@@ -66,8 +57,7 @@ export interface Guest {
   name: string;
   /** Numer postaci w trwającej grze. */
   fighter: number | null;
-  connection: DataConnection;
-  missed: number;
+  link: Link;
 }
 
 export interface HostEvents {
@@ -87,7 +77,6 @@ export class HostRoom {
   private readonly peer: Peer;
   private readonly name: string;
   private readonly events: HostEvents;
-  private readonly timer: ReturnType<typeof setInterval>;
 
   static async open(name: string, events: HostEvents): Promise<HostRoom> {
     for (let attempt = 0; ; attempt++) {
@@ -107,8 +96,7 @@ export class HostRoom {
     this.peer = peer;
     this.name = name;
     this.events = events;
-    this.timer = setInterval(() => this.checkGuests(), SIGN_EVERY);
-    peer.on('connection', (connection) => this.accept(connection));
+    peer.on('connection', (connection) => connection.on('open', () => this.accept(connection)));
     peer.on('error', console.warn);
     // Bez serwera gra trwa dalej, ale nikt nowy nie dołączy, więc łączy się z nim ponownie.
     peer.on('disconnected', () => setTimeout(() => peer.destroyed || peer.reconnect(), 2000));
@@ -118,46 +106,37 @@ export class HostRoom {
     return [this.name, ...this.guests.map((guest) => guest.name)];
   }
 
-  private checkGuests(): void {
-    for (const guest of [...this.guests]) {
-      this.send(guest, { type: 'sign' });
-      if (++guest.missed > MOST_MISSED) guest.connection.close();
-    }
-  }
-
   private accept(connection: DataConnection): void {
     const { events } = this;
     let guest: Guest | null = null;
-    connection.on('data', (data) => {
-      const message = data as FromGuest;
-      if (guest) guest.missed = 0;
-      if (message?.type === 'hello' && !guest) {
+    const link = new Link(connection, 'host', {
+      message: (message: FromGuest) => {
+        if (message.type === 'begin' && guest) events.begin();
+        if (message.type !== 'hello' || guest) return;
         if (this.guests.length + 1 >= MOST_PLAYERS) {
-          connection.close();
+          link.close();
           return;
         }
-        guest = { name: cleanName(message.name) || `Gracz ${this.guests.length + 2}`, fighter: null, connection, missed: 0 };
+        guest = { name: cleanName(message.name) || `Gracz ${this.guests.length + 2}`, fighter: null, link };
         this.guests.push(guest);
         this.sendRoom();
         events.joined(guest);
-      } else if (message?.type === 'controls' && guest && message.controls) {
-        events.controls(guest, message.controls);
-      } else if (message?.type === 'begin' && guest) {
-        events.begin();
-      }
+      },
+      fast: (controls: RemoteControls) => {
+        if (guest && controls) events.controls(guest, controls);
+      },
+      lost: () => {
+        const index = guest ? this.guests.indexOf(guest) : -1;
+        if (index < 0) return;
+        this.guests.splice(index, 1);
+        this.sendRoom();
+        events.left(guest!);
+      },
     });
-    connection.on('close', () => {
-      const index = guest ? this.guests.indexOf(guest) : -1;
-      if (index < 0) return;
-      this.guests.splice(index, 1);
-      this.sendRoom();
-      events.left(guest!);
-    });
-    connection.on('error', console.warn);
   }
 
   private send(guest: Guest, message: FromHost): void {
-    if (guest.connection.open) void guest.connection.send(message);
+    guest.link.send(message);
   }
 
   /** Mówi gościom, kto już jest i co wybiera gospodarz. */
@@ -165,9 +144,9 @@ export class HostRoom {
     for (const guest of this.guests) this.send(guest, { type: 'room', names: this.names, plan: this.events.plan() });
   }
 
-  start(guest: Guest, config: Config, fighter: number): void {
+  start(guest: Guest, config: Config, fighter: number, game: number): void {
     guest.fighter = fighter;
-    this.send(guest, { type: 'start', config, you: fighter });
+    this.send(guest, { type: 'start', config, you: fighter, game });
   }
 
   lobby(): void {
@@ -177,35 +156,33 @@ export class HostRoom {
     }
   }
 
-  /** Zwraca false, gdy ktoś ma jeszcze zaległości. Wtedy ten sam stan trzeba wysłać później. */
-  sendState(state: Snapshot): boolean {
-    const busy = this.guests.some((guest) => (guest.connection.dataChannel?.bufferedAmount ?? 0) > MOST_WAITING_BYTES);
-    if (busy) return false;
-    for (const guest of this.guests) if (guest.fighter !== null) this.send(guest, { type: 'state', state });
-    return true;
+  sendState(state: Snapshot): void {
+    for (const guest of this.guests) if (guest.fighter !== null) guest.link.sendFast(state);
+  }
+
+  describe(): string {
+    return this.guests.map((guest) => `${guest.name}: ${guest.link.describe()}`).join(' · ');
   }
 
   close(): void {
-    clearInterval(this.timer);
-    this.peer.destroy();
+    for (const guest of this.guests) guest.link.close();
+    setTimeout(() => this.peer.destroy(), 500);
   }
 }
 
 export interface GuestEvents {
   room(names: string[], plan: Config): void;
-  start(config: Config, you: number): void;
+  start(config: Config, you: number, game: number): void;
   state(state: Snapshot): void;
   lobby(): void;
-  closed(): void;
+  /** `details` opisuje łącze w chwili, gdy się urwało. */
+  closed(details: string): void;
 }
 
 /** Telefon, który dołączył kodem. Wysyła ruchy gałek i pokazuje stan gry z pierwszego telefonu. */
 export class GuestRoom {
   private readonly peer: Peer;
-  private readonly connection: DataConnection;
-  private finished = false;
-  private missed = 0;
-  private readonly timer: ReturnType<typeof setInterval>;
+  private readonly link: Link;
 
   static async join(code: string, name: string, events: GuestEvents): Promise<GuestRoom> {
     let peer: Peer;
@@ -225,59 +202,50 @@ export class GuestRoom {
       };
       const timer = setTimeout(() => fail('offline'), CONNECT_TIMEOUT);
       peer.on('error', (error) => fail(error.type === 'peer-unavailable' ? 'not-found' : 'offline'));
-      connection.on('open', () => void connection.send({ type: 'hello', name } satisfies FromGuest));
-      connection.on('data', (data) => {
-        const message = data as FromHost;
-        // Pierwsza wiadomość znaczy, że gospodarz przyjął gracza.
-        if (!room) {
-          clearTimeout(timer);
-          room = new GuestRoom(peer, connection, events);
-          resolve(room);
-        }
-        room.missed = 0;
-        if (message.type === 'room') events.room(message.names.map(cleanName), message.plan);
-        if (message.type === 'start') events.start(message.config, message.you);
-        if (message.type === 'state') events.state(message.state);
-        if (message.type === 'lobby') events.lobby();
-      });
-      connection.on('close', () => {
-        fail('full');
-        room?.lose(events);
+      connection.on('open', () => {
+        const link: Link = new Link(connection, 'guest', {
+          message: (message: FromHost) => {
+            // Pierwsza wiadomość znaczy, że gospodarz przyjął gracza.
+            if (!room) {
+              clearTimeout(timer);
+              room = new GuestRoom(peer, link);
+              resolve(room);
+            }
+            if (message.type === 'room') events.room(message.names.map(cleanName), message.plan);
+            if (message.type === 'start') events.start(message.config, message.you, message.game);
+            if (message.type === 'lobby') events.lobby();
+          },
+          fast: (state: Snapshot) => events.state(state),
+          lost: () => {
+            if (room) events.closed(link.describe());
+            else fail('full');
+          },
+        });
+        link.send({ type: 'hello', name } satisfies FromGuest);
       });
     });
   }
 
-  private constructor(peer: Peer, connection: DataConnection, events: GuestEvents) {
+  private constructor(peer: Peer, link: Link) {
     this.peer = peer;
-    this.connection = connection;
-    this.timer = setInterval(() => {
-      this.send({ type: 'sign' });
-      if (++this.missed > MOST_MISSED) this.lose(events);
-    }, SIGN_EVERY);
-  }
-
-  private lose(events: GuestEvents): void {
-    if (this.finished) return;
-    this.close();
-    events.closed();
-  }
-
-  private send(message: FromGuest): void {
-    if (this.connection.open) void this.connection.send(message);
+    this.link = link;
   }
 
   /** Prosi pierwszy telefon, żeby zaczął grę. */
   begin(): void {
-    this.send({ type: 'begin' });
+    this.link.send({ type: 'begin' } satisfies FromGuest);
   }
 
   sendControls(controls: RemoteControls): void {
-    this.send({ type: 'controls', controls });
+    this.link.sendFast(controls);
+  }
+
+  describe(): string {
+    return this.link.describe();
   }
 
   close(): void {
-    this.finished = true;
-    clearInterval(this.timer);
-    this.peer.destroy();
+    this.link.close();
+    setTimeout(() => this.peer.destroy(), 500);
   }
 }

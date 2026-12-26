@@ -1,8 +1,11 @@
 import { wrapAngle } from '../game/geometry.ts';
-import { createFighter, flyBullets, moveFighter, settle, type Fighter, type World, type WorldEvent } from '../game/world.ts';
+import { botName, createFighter, flyBullets, moveFighter, settle, type Fighter, type World, type WorldEvent } from '../game/world.ts';
 
 /** Drugi telefon pokazuje grę z małym opóźnieniem, żeby ruch był płynny mimo nierównego łącza. */
-const DELAY = 0.075;
+const LEAST_DELAY = 0.075;
+const MOST_DELAY = 0.35;
+/** Zdarzenia idą w kilku kolejnych stanach, więc zgubienie jednego nic nie psuje. */
+const REPEATS = 4;
 
 /** Sterowanie wysyłane do telefonu, który założył grę. */
 export interface RemoteControls {
@@ -14,13 +17,34 @@ export interface RemoteControls {
   light: boolean;
 }
 
-/** id, drużyna, kolor, imię, człowiek, żyje, latarka, x, y, kąt, życie, naboje, przeładowanie, osłona, powrót, trafieni, upadki */
-type FighterRow = [number, number, number, string, 0 | 1, 0 | 1, 0 | 1, number, number, number, number, number, number, number, number, number, number];
+/**
+ * id, drużyna, kolor, znaczniki, x, y, kąt * 100, życie, naboje, przeładowanie * 10, osłona * 10, powrót * 10, trafieni, upadki.
+ * Same krótkie liczby, bo mała wiadomość łatwiej przechodzi przez słabe łącze.
+ */
+type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number];
+const HUMAN = 1;
+const ALIVE = 2;
+const LIGHT = 4;
 
-/** Zdarzenie, w którym zamiast postaci są ich numery. */
-type FlatEvent = Record<string, unknown> & { type: WorldEvent['type'] };
+/** Zdarzenie jako lista: numer, rodzaj i liczby. Zamiast postaci są ich numery. */
+type FlatEvent = [number, keyof typeof EVENTS, ...number[]];
+
+const EVENTS = {
+  s: { type: 'shot', keys: ['by', 'x', 'y', 'dx', 'dy'] },
+  r: { type: 'reload', keys: ['by'] },
+  w: { type: 'wall', keys: ['x', 'y', 'dx', 'dy'] },
+  h: { type: 'hit', keys: ['target', 'by', 'x', 'y'] },
+  o: { type: 'out', keys: ['target', 'by'] },
+  b: { type: 'spawn', keys: ['who'] },
+  m: { type: 'heal', keys: ['who'] },
+  n: { type: 'wave', keys: ['number'] },
+  e: { type: 'over', keys: [] },
+} as const;
 
 export interface Snapshot {
+  game: number;
+  /** Imiona ludzi według numeru postaci. */
+  names: Record<number, string>;
   clock: number;
   /** -1, gdy tryb nie ma limitu czasu. */
   timeLeft: number;
@@ -36,31 +60,52 @@ export interface Snapshot {
 const FIGHTER_KEYS = ['by', 'target', 'who'];
 const round = (value: number, digits: number) => Number(value.toFixed(digits));
 
-export function flatten(events: WorldEvent[]): FlatEvent[] {
-  return events.map((event) => {
-    const flat: FlatEvent = { ...event };
-    for (const key of FIGHTER_KEYS) if (key in flat) flat[key] = (flat[key] as Fighter).id;
-    for (const key of ['x', 'y', 'dx', 'dy']) if (key in flat) flat[key] = round(flat[key] as number, 3);
-    return flat;
-  });
-}
+/** Pakuje kolejne stany gry na pierwszym telefonie. */
+export class Recorder {
+  private readonly game: number;
+  private nextEvent = 1;
+  private readonly recent: FlatEvent[][] = [[]];
 
-export function takeSnapshot(world: World, events: FlatEvent[]): Snapshot {
-  return {
-    clock: round(world.clock, 4),
-    timeLeft: Number.isFinite(world.timeLeft) ? round(world.timeLeft, 2) : -1,
-    teamScore: world.teamScore,
-    wave: world.wave,
-    lives: world.lives,
-    over: world.over,
-    fighters: world.fighters.map((f) => [
-      f.id, f.team, f.look, f.name, f.human ? 1 : 0, f.alive ? 1 : 0, f.light ? 1 : 0,
-      round(f.x, 1), round(f.y, 1), round(f.aim, 3), round(f.hp, 1), f.ammo,
-      round(Math.max(0, f.reloading), 2), round(f.shield, 2), round(Math.max(0, f.respawnIn), 2), f.kills, f.deaths,
-    ]),
-    medkits: world.medkits.map((medkit) => (medkit.returnIn > 0 ? 0 : 1)),
-    events,
-  };
+  constructor(game: number) {
+    this.game = game;
+  }
+
+  /** Zapamiętuje zdarzenia z tej klatki. */
+  note(events: WorldEvent[]): void {
+    for (const event of events) {
+      // Trafienia w ścianę drugi telefon liczy sam z lotu pocisku.
+      if (event.type === 'wall') continue;
+      const [code, { keys }] = Object.entries(EVENTS).find(([, kind]) => kind.type === event.type)! as [keyof typeof EVENTS, { keys: readonly string[] }];
+      const values = keys.map((key) => {
+        const value = (event as Record<string, unknown>)[key];
+        return typeof value === 'number' ? round(value, key.length > 1 ? 3 : 0) : (value as Fighter).id;
+      });
+      this.recent.at(-1)!.push([this.nextEvent++, code, ...values]);
+    }
+  }
+
+  take(world: World): Snapshot {
+    const snapshot: Snapshot = {
+      game: this.game,
+      names: Object.fromEntries(world.fighters.filter((f) => f.human).map((f) => [f.id, f.name])),
+      clock: round(world.clock, 3),
+      timeLeft: Number.isFinite(world.timeLeft) ? round(world.timeLeft, 1) : -1,
+      teamScore: world.teamScore,
+      wave: world.wave,
+      lives: world.lives,
+      over: world.over,
+      fighters: world.fighters.map((f) => [
+        f.id, f.team, f.look, (f.human ? HUMAN : 0) | (f.alive ? ALIVE : 0) | (f.light ? LIGHT : 0),
+        round(f.x, 0), round(f.y, 0), round(f.aim * 100, 0), Math.ceil(f.hp), f.ammo,
+        Math.ceil(Math.max(0, f.reloading) * 10), Math.ceil(f.shield * 10), Math.ceil(Math.max(0, f.respawnIn) * 10), f.kills, f.deaths,
+      ]),
+      medkits: world.medkits.map((medkit) => (medkit.returnIn > 0 ? 0 : 1)),
+      events: this.recent.flat(),
+    };
+    this.recent.push([]);
+    if (this.recent.length > REPEATS) this.recent.shift();
+    return snapshot;
+  }
 }
 
 /** Wpisuje ruchy z drugiego telefonu. Nie ufa im, bo mogły przyjść z zepsutej albo zmienionej gry. */
@@ -81,10 +126,14 @@ export class Mirror {
   private readonly you: number;
   private snapshots: Snapshot[] = [];
   private pending: { clock: number; event: FlatEvent }[] = [];
+  private lastEvent = 0;
+  private readonly game: number;
+  private delay = LEAST_DELAY;
   /** Czas od ostatniej wiadomości. */
   silence = 0;
 
-  constructor(world: World, you: number) {
+  constructor(world: World, you: number, game = 0) {
+    this.game = game;
     this.world = world;
     this.you = you;
     world.fighters = [];
@@ -92,9 +141,18 @@ export class Mirror {
   }
 
   receive(snapshot: Snapshot): void {
+    const latest = this.snapshots.at(-1);
+    // Spóźniony stan albo stan poprzedniej gry.
+    if (snapshot.game !== this.game || (latest && snapshot.clock < latest.clock)) return;
+    // Im bardziej nierówno przychodzą stany, tym większy zapas, żeby obraz nie szarpał.
+    if (latest) this.delay = Math.max(this.delay * 0.99, Math.min(MOST_DELAY, this.silence * 1.4 + 0.02), LEAST_DELAY);
     this.silence = 0;
-    for (const event of snapshot.events) this.pending.push({ clock: snapshot.clock, event });
-    if (this.snapshots.length === 0) this.world.clock = snapshot.clock - DELAY;
+    for (const event of snapshot.events) {
+      if (event[0] <= this.lastEvent) continue;
+      this.lastEvent = event[0];
+      this.pending.push({ clock: snapshot.clock, event });
+    }
+    if (!latest) this.world.clock = snapshot.clock - this.delay;
     this.snapshots.push(snapshot);
     if (this.snapshots.length > 30) this.snapshots.shift();
   }
@@ -107,8 +165,8 @@ export class Mirror {
 
     // Zegar płynie sam i powoli dopasowuje się do drugiego telefonu.
     world.clock += dt;
-    const drift = latest.clock - DELAY - world.clock;
-    if (Math.abs(drift) > 0.35 || latest.over) world.clock += drift;
+    const drift = latest.clock - this.delay - world.clock;
+    if (Math.abs(drift) > 0.6 || latest.over) world.clock += drift;
     else world.clock += drift * Math.min(1, dt * 4);
     while (this.snapshots.length > 2 && this.snapshots[1]!.clock <= world.clock) this.snapshots.shift();
     const from = this.snapshots[0]!;
@@ -130,7 +188,7 @@ export class Mirror {
     const before = new Map(from.fighters.map((row) => [row[0], row]));
     const gone = known;
     world.fighters = to.fighters.map((row) => {
-      const fighter = known.get(row[0]) ?? this.meet(row);
+      const fighter = known.get(row[0]) ?? this.meet(row, to.names);
       this.place(fighter, before.get(row[0]) ?? row, row, part, dt);
       return fighter;
     });
@@ -138,31 +196,32 @@ export class Mirror {
     flyBullets(world, dt);
   }
 
-  private meet(row: FighterRow): Fighter {
-    const [id, team, look, name, human, , , x, y, aim] = row;
-    const fighter = createFighter(this.world, { id, team, look, name, human: human === 1 });
-    Object.assign(fighter, { x, y, aim, safe: { x, y } });
+  private meet(row: FighterRow, names: Record<number, string>): Fighter {
+    const [id, team, look, marks, x, y, aim] = row;
+    const fighter = createFighter(this.world, { id, team, look, name: names[id] ?? botName(id), human: (marks & HUMAN) > 0 });
+    Object.assign(fighter, { x, y, aim: aim / 100, safe: { x, y } });
     if (id === this.you) this.world.player = fighter;
     return fighter;
   }
 
   private place(fighter: Fighter, from: FighterRow, to: FighterRow, part: number, dt: number): void {
     const wasAlive = fighter.alive;
-    const [, , , name, human, alive, light, , , , hp, ammo, reloading, shield, respawnIn, kills, deaths] = to;
-    Object.assign(fighter, { name, human: human === 1, alive: alive === 1, hp, ammo, reloading, shield, respawnIn, kills, deaths });
+    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths] = to;
+    Object.assign(fighter, { human: (marks & HUMAN) > 0, alive: (marks & ALIVE) > 0, hp, ammo, kills, deaths });
+    Object.assign(fighter, { reloading: reloading / 10, shield: shield / 10, respawnIn: respawnIn / 10 });
     fighter.sinceShot += dt;
     fighter.sinceHurt += dt;
 
     // Po powrocie do gry postać pojawia się w nowym miejscu, a nie sunie przez mapę.
-    const jumped = Math.hypot(to[7] - from[7], to[8] - from[8]) > 90;
-    const x = jumped ? to[7] : from[7] + (to[7] - from[7]) * part;
-    const y = jumped ? to[8] : from[8] + (to[8] - from[8]) * part;
+    const jumped = Math.hypot(toX - from[4], toY - from[5]) > 130;
+    const x = jumped ? toX : from[4] + (toX - from[4]) * part;
+    const y = jumped ? toY : from[5] + (toY - from[5]) * part;
 
     if (fighter === this.world.player && fighter.alive && wasAlive) {
       // Swój ludzik rusza się od razu, a potem lekko poprawia miejsce według pierwszego telefonu.
       moveFighter(fighter, dt);
       settle(this.world, fighter);
-      const [dx, dy] = [to[7] - fighter.x, to[8] - fighter.y];
+      const [dx, dy] = [toX - fighter.x, toY - fighter.y];
       const pull = Math.hypot(dx, dy) > 130 ? 1 : Math.min(1, dt * 5);
       fighter.x += dx * pull;
       fighter.y += dy * pull;
@@ -176,8 +235,8 @@ export class Mirror {
     fighter.x = x;
     fighter.y = y;
     fighter.safe = { x, y };
-    fighter.aim = from[9] + wrapAngle(to[9] - from[9]) * part;
-    if (fighter !== this.world.player) fighter.light = light === 1;
+    fighter.aim = from[6] / 100 + wrapAngle((toAim - from[6]) / 100) * part;
+    if (fighter !== this.world.player) fighter.light = (marks & LIGHT) > 0;
     else fighter.controls.aim = fighter.aim;
   }
 
@@ -185,14 +244,12 @@ export class Mirror {
     const { world } = this;
     const find = (id: unknown) => world.fighters.find((fighter) => fighter.id === id) ?? gone.get(id as number);
     while (this.pending[0] && (all || this.pending[0].clock <= world.clock)) {
-      const { event } = this.pending.shift()!;
-      const full: Record<string, unknown> = { ...event };
-      let complete = true;
-      for (const key of FIGHTER_KEYS) {
-        if (!(key in event)) continue;
-        full[key] = find(event[key]);
-        complete &&= full[key] !== undefined;
-      }
+      const [, code, ...values] = this.pending.shift()!.event;
+      const kind = EVENTS[code];
+      if (!kind) continue;
+      const full: Record<string, unknown> = { type: kind.type };
+      kind.keys.forEach((key, i) => (full[key] = FIGHTER_KEYS.includes(key) ? find(values[i]) : values[i]));
+      const complete = Object.values(full).every((value) => value !== undefined);
       if (!complete) continue;
       const known = full as WorldEvent;
       if (known.type === 'shot') {

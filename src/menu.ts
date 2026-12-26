@@ -239,17 +239,22 @@ export class Menu {
     this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
   }
 
-  pause(together = false, room: HostRoom | null = null): void {
+  pause(together = false, room: HostRoom | null = null, details = ''): void {
     this.back = () => this.actions.resume();
     const box = element('div', 'box');
     box.append(
       heading(together ? t({ pl: 'Gra trwa dalej', en: 'The game goes on' }) : t({ pl: 'Pauza', en: 'Paused' })),
       button(t({ pl: 'Graj dalej', en: 'Resume' }), () => this.actions.resume(), 'primary'),
-      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause(together, room))),
+      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause(together, room, details))),
       button(t({ pl: 'Zakończ grę', en: 'Quit game' }), () => this.actions.quit()),
     );
     // Kto wypadł z gry, może wrócić tym samym kodem.
     if (room) box.firstElementChild!.after(roomInfo(room));
+    if (details) {
+      const line = element('p', 'about details');
+      line.textContent = `${t({ pl: 'Łącze', en: 'Link' })}: ${details}`;
+      box.append(line);
+    }
     this.show('pause', box);
   }
 

@@ -51,6 +51,7 @@ export class Hud {
       this.write(this.notice, t({ pl: 'Wracasz za', en: 'Back in' }) + ` ${Math.max(1, Math.ceil(player.respawnIn))}`);
     } else if (performance.now() > this.noticeUntil) {
       this.write(this.notice, '');
+      this.notice.dataset.details = '';
     }
   }
 
@@ -65,8 +66,10 @@ export class Hud {
     setTimeout(() => item.remove(), FEED_TIME);
   }
 
-  say(text: string): void {
+  /** `details` to mały dopisek pod spodem, na przykład stan łącza. */
+  say(text: string, details = ''): void {
     this.write(this.notice, text);
+    this.notice.dataset.details = details;
     this.noticeUntil = performance.now() + 1800;
   }
 
@@ -74,7 +77,9 @@ export class Hud {
   private write(element: HTMLElement, text: string): void {
     if (this.shown.get(element) === text) return;
     this.shown.set(element, text);
-    element.innerHTML = text;
+    // Wynik ma w sobie znaczniki, a w pozostałych napisach mogą być imiona z innych telefonów.
+    if (element === this.score) element.innerHTML = text;
+    else element.textContent = text;
   }
 }
 

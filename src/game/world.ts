@@ -165,8 +165,12 @@ export function addHuman(world: World, name: string): Fighter {
   return addFighter(world, { id: world.nextId, name, team: own, look: own, human: true });
 }
 
+export function botName(id: number): string {
+  return NAMES[id % NAMES.length]!;
+}
+
 function addBot(world: World, team: number, look: number): Fighter {
-  return addFighter(world, { id: world.nextId, name: NAMES[world.nextId % NAMES.length]!, team, look, human: false });
+  return addFighter(world, { id: world.nextId, name: botName(world.nextId), team, look, human: false });
 }
 
 /** Gdy ktoś wyjdzie z gry, jego ludzikiem dalej kieruje bot. */
