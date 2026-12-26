@@ -20,7 +20,7 @@ import { t } from '../language.ts';
 import { settings } from '../settings.ts';
 import { damageLevel, drawSolid, solidsOf, type Solid } from './blocks.ts';
 import { Effects, GUN_HEIGHT, softSprite } from './effects.ts';
-import { drawFighter, drawTallFighter, LOOKS } from './figures.ts';
+import { clothesOf, drawFighter, drawTallFighter, LOOKS } from './figures.ts';
 import { Shade, type Light } from './lights.ts';
 import { drawMap, repaintMap } from './mapArt.ts';
 import { Ruins, SIDES, type Hole } from './ruins.ts';
@@ -40,6 +40,8 @@ const MOST_PIXELS = 1920;
 const TILTS = { low: 0.46, middle: 0.62, high: 0.8 };
 
 const BLOOD = '#a3141f';
+/** Kółko i strzałka mojego ludzika. Tego koloru nie ma na mapach ani na strojach. */
+const OWN_COLOR = '#4df0ff';
 /** Tyle sekund świeci wybuch. */
 const BLAST_SHINE = 0.3;
 const GRENADE_COLORS = ['#5f7a3c', '#9aa3b2', '#e8edf7'];
@@ -194,6 +196,7 @@ export class Renderer {
 
     if (view.iso) {
       this.drawLight(world, viewer);
+      this.drawOwnRing(world, viewer);
       this.drawStanding(world, viewer);
       this.effects.drawMatte(ctx, view, (x, y) => this.shade!.at(x, y));
       for (const smoke of world.smokes) this.drawSmoke(world, smoke, this.shade!.at(smoke.x, smoke.y));
@@ -208,6 +211,7 @@ export class Renderer {
       this.effects.drawMatte(ctx, view, () => 0);
       for (const smoke of world.smokes) this.drawSmoke(world, smoke, 0);
       this.drawLight(world, viewer);
+      this.drawOwnRing(world, viewer);
     }
 
     this.drawFlames();
@@ -216,6 +220,7 @@ export class Renderer {
     for (const fighter of this.visible) this.drawLaser(world, fighter, fighter === focus);
     if (viewer?.alive && this.toss) this.drawToss(world, viewer, this.toss);
     for (const fighter of this.visible) this.drawHealth(world, fighter, viewer);
+    this.drawOwnMark(world, viewer);
     this.effects.drawLabels(ctx, view);
     if (viewer?.alive && viewer.blind > 0) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -345,7 +350,7 @@ export class Renderer {
     }
     for (const fighter of this.visible) {
       if (!view.sees(fighter, 80)) continue;
-      items.push({ depth: view.depth(fighter.x, fighter.y), draw: () => drawTallFighter(ctx, view, fighter, Math.min(0.8, shade.at(fighter.x, fighter.y)), world.clock) });
+      items.push({ depth: view.depth(fighter.x, fighter.y), draw: () => drawTallFighter(ctx, view, fighter, Math.min(fighter === viewer ? 0.45 : 0.8, shade.at(fighter.x, fighter.y)), world.clock, fighter === viewer) });
     }
     items.sort((a, b) => a.depth - b.depth);
     this.drawMedkits(world);
@@ -557,6 +562,46 @@ export class Renderer {
     }
   }
 
+  /** Świecące kółko pod moim ludzikiem. Widać je także po ciemku. */
+  private drawOwnRing(world: World, viewer: Fighter | null): void {
+    if (!viewer?.alive) return;
+    const { ctx, view } = this;
+    const size = 27 + Math.sin(world.clock * 4) * 1.5;
+    view.floor(ctx);
+    // Prosto z góry kółko rysuje się po ludziku, więc poświata by go zabarwiła.
+    ctx.globalAlpha = view.iso ? 0.4 : 0;
+    ctx.drawImage(softSprite(OWN_COLOR), viewer.x - 48, viewer.y - 48, 96, 96);
+    ctx.globalAlpha = 1;
+    for (const [width, color] of [[8, 'rgba(10, 14, 40, 0.6)'], [4.5, OWN_COLOR]] as const) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.arc(viewer.x, viewer.y, size, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  /** Strzałka nad moją głową. */
+  private drawOwnMark(world: World, viewer: Fighter | null): void {
+    if (!viewer?.alive) return;
+    const { ctx, view } = this;
+    const { x, y } = view.point(viewer.x, viewer.y, 66);
+    const tip = y - (view.iso ? 0 : 40) + Math.sin(world.clock * 5) * 2.5;
+    view.upright(ctx);
+    ctx.beginPath();
+    ctx.moveTo(x, tip);
+    ctx.lineTo(x - 12, tip - 16);
+    ctx.lineTo(x, tip - 11.5);
+    ctx.lineTo(x + 12, tip - 16);
+    ctx.closePath();
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(20, 16, 40, 0.8)';
+    ctx.stroke();
+    ctx.fillStyle = OWN_COLOR;
+    ctx.fill();
+  }
+
   private drawHealth(world: World, fighter: Fighter, viewer: Fighter | null): void {
     if (fighter === viewer || !viewer) return;
     const { ctx, view } = this;
@@ -603,8 +648,8 @@ export class Renderer {
         break;
       }
       case 'out': {
-        const { x, y, look } = event.target;
-        if (this.visible.has(event.target)) effects.out(x, y, this.stainColor(event.target), LOOKS[look % LOOKS.length]!.shirt);
+        const { x, y } = event.target;
+        if (this.visible.has(event.target)) effects.out(x, y, this.stainColor(event.target), clothesOf(event.target).shirt);
         break;
       }
       case 'blast': {
@@ -634,7 +679,7 @@ export class Renderer {
 
   private stainColor(fighter: Fighter): string | null {
     if (settings.stains === 'off') return null;
-    return settings.stains === 'red' ? BLOOD : LOOKS[fighter.look % LOOKS.length]!.shirt;
+    return settings.stains === 'red' ? BLOOD : clothesOf(fighter).shirt;
   }
 }
 

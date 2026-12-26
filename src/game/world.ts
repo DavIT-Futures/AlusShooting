@@ -109,6 +109,10 @@ export interface Fighter extends Point {
   team: number;
   /** Numer koloru ubrania. */
   look: number;
+  /** Kupiony wygląd: numer ze `styleCode`. */
+  style: number;
+  /** Czy koszulka musi pokazywać kolor drużyny. */
+  uniform: boolean;
   human: boolean;
   brain: Brain | null;
   controls: Controls;
@@ -310,6 +314,8 @@ export function createFighter(world: World, identity: Identity): Fighter {
   const gun = identity.human ? gunOf(0) : randomGun(world);
   return {
     ...identity,
+    style: 0,
+    uniform: world.config.mode === 'team',
     brain: identity.human ? null : newBrain(),
     controls: { moveX: 0, moveY: 0, aim: 0, fire: false, pulls: 0, toss: null, reload: false, heal: false },
     x: 0,

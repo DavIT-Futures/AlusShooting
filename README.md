@@ -20,7 +20,7 @@ npm run dev
 
 - `src/game/maps.ts`: mapy narysowane znakami. Nowa mapa to kolejny wpis na liście.
 - `src/game/world.ts`: zasady gry: ruch, strzały, granaty, tryby, fale i apteczki.
-- `src/game/guns.ts`: bronie, dodatki i ceny. Nowa broń to wpis w `GUNS` i rysunek w `src/view/gunArt.ts`. Apteczka, hełm i kamizelka są w `src/game/gear.ts`.
+- `src/game/guns.ts`: bronie, dodatki i ceny. Nowa broń to wpis w `GUNS` i rysunek w `src/view/gunArt.ts`. Apteczka, hełm i kamizelka są w `src/game/gear.ts`, a stroje, czapki i skórki w `src/game/skins.ts`.
 - `src/game/bot.ts`: zachowanie botów i poziomy trudności.
 - `src/game/geometry.ts`: promienie, kształt światła i szukanie drogi.
 - `src/view/`: rysowanie. `projection.ts` przelicza miejsca na mapie na ekran w obu widokach, `blocks.ts` rysuje ściany w widoku z ukosa, a `textures.ts` cegły, tynk, meble i ślady po kulach. `ruins.ts` kruszy ostrzelane ściany cegła po cegle.

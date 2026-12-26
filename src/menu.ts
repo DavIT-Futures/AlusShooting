@@ -1,16 +1,18 @@
 import { version } from '../package.json';
-import { GEAR, MOST_MEDKITS, type GearId } from './game/gear.ts';
+import { ARMOR, GEAR, HELMET, MOST_MEDKITS, VEST, type GearId } from './game/gear.ts';
 import { GUN_TYPES, gunCode, gunOf, GUNS, MOD_INFO, MODS, type GunId, type GunType, type ModId } from './game/guns.ts';
 import { MAPS } from './game/maps.ts';
+import { SKINS, type SkinKind } from './game/skins.ts';
 import { ROUNDS, type Config, type Fighter, type World } from './game/world.ts';
 import { nameOf } from './hud.ts';
 import { t, type Words } from './language.ts';
 import { PROJECT_URL } from './links.ts';
 import { cleanName, RoomFailure, type HostRoom } from './net/room.ts';
-import { change, settings, type Difficulty, type FireMode, type ModeId, type RoundLength, type Stains, type TimeOfDay, type ViewMode } from './settings.ts';
+import { change, chosenGear, chosenGun, chosenStyle, settings, type Difficulty, type FireMode, type ModeId, type RoundLength, type Stains, type TimeOfDay, type ViewMode } from './settings.ts';
 import { sound } from './sound.ts';
 import type { Update } from './updates.ts';
-import { LOOKS } from './view/figures.ts';
+import { drawTallFighter, LOOKS, mannequin } from './view/figures.ts';
+import { Projection } from './view/projection.ts';
 import { gearPicture, gunPicture } from './view/gunArt.ts';
 import { drawMap } from './view/mapArt.ts';
 
@@ -25,7 +27,7 @@ export interface MenuActions {
   planChanged(): void;
 }
 
-type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'armory' | 'pause' | 'results';
+type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'armory' | 'wardrobe' | 'pause' | 'results';
 
 const MODES: { id: ModeId; name: Words; about: Words }[] = [
   { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego', en: 'Everyone for themselves' } },
@@ -79,7 +81,7 @@ export class Menu {
     side.append(
       button(t({ pl: 'Graj', en: 'Play' }), () => this.setup(), 'primary big'),
       button(t({ pl: 'Graj razem', en: 'Play together' }), () => this.together()),
-      button(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.armory(() => this.title())),
+      this.shops(() => this.title()),
       button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.title())),
       link(t({ pl: 'Strona projektu', en: 'Project page' }), PROJECT_URL),
     );
@@ -297,7 +299,7 @@ export class Menu {
       card.type = 'button';
       card.setAttribute('role', 'radio');
       card.ariaChecked = String(gun.id === shown);
-      card.innerHTML = gunPicture(gun.id, own?.on);
+      card.innerHTML = gunPicture(gun.id, own?.on, chosenStyle());
       const name = element('b', '');
       name.textContent = gun.name;
       const state = element('small', gun.id === settings.gun ? 'chosen' : '');
@@ -315,7 +317,7 @@ export class Menu {
     const kind = GUNS.find((gun) => gun.id === shown)!;
     const own = settings.guns[shown];
     const picture = element('div', 'gun-big');
-    picture.innerHTML = gunPicture(shown, own?.on);
+    picture.innerHTML = gunPicture(shown, own?.on, chosenStyle());
     const about = element('p', 'about');
     about.textContent = t(kind.about);
     picture.append(about);
@@ -338,11 +340,86 @@ export class Menu {
     list.querySelector('[aria-checked="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
   }
 
+  /** Zbrojownia i Wygląd obok siebie. */
+  private shops(back: () => void): HTMLElement {
+    const row = element('div', 'row');
+    row.append(
+      button(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.armory(back)),
+      button(t({ pl: 'Wygląd', en: 'Look' }), () => this.wardrobe(back)),
+    );
+    return row;
+  }
+
+  /** Stroje, czapki i skórki na broń. `tried` to rzecz, którą gracz właśnie przymierza. */
+  private wardrobe(back: () => void, kind: SkinKind = 'outfit', tried = settings[kind]): void {
+    this.back = back;
+    const has = (id: string) => SKINS[kind][0]!.id === id || settings.skins.includes(`${kind} ${id}`);
+    const style = chosenStyle({ [kind]: tried });
+    const list = element('div', 'skins');
+    list.setAttribute('role', 'radiogroup');
+    for (const { id, name, price } of SKINS[kind]) {
+      const card = element('button', 'gun skin') as HTMLButtonElement;
+      card.type = 'button';
+      card.setAttribute('role', 'radio');
+      card.ariaChecked = String(id === tried);
+      const look = chosenStyle({ [kind]: id });
+      if (kind === 'paint') card.innerHTML = gunPicture(settings.gun, settings.guns[settings.gun]?.on, look);
+      else card.append(portrait(look));
+      const label = element('b', '');
+      label.textContent = t(name);
+      const on = id === settings[kind];
+      const state = element('small', on ? 'chosen' : '');
+      state.textContent = on ? t({ pl: 'Założone', en: 'On' }) : has(id) ? t({ pl: 'Masz', en: 'Owned' }) : cash(price);
+      card.append(label, state);
+      card.addEventListener('click', () => {
+        sound.tap();
+        // To, co już masz, od razu się zakłada.
+        if (has(id)) change({ [kind]: id });
+        this.wardrobe(back, kind, id);
+      });
+      list.append(card);
+    }
+
+    const stage = element('div', 'stage');
+    stage.append(turntable(style));
+    const item = SKINS[kind].find((one) => one.id === tried)!;
+    if (has(tried)) {
+      const worn = element('p', 'about');
+      worn.textContent = kind === 'paint' ? t({ pl: 'Skórka jest na każdej twojej broni.', en: 'The skin is on all your weapons.' }) : kind === 'outfit' ? t({ pl: 'W grze drużynowej koszulka zostaje w kolorze drużyny.', en: 'In team games the shirt keeps the team color.' }) : t({ pl: 'Inna czapka zasłania hełm, ale hełm dalej chroni.', en: 'A different hat covers the helmet, but the helmet still protects.' });
+      stage.append(worn);
+    } else {
+      const missing = item.price - settings.money;
+      const buy = button(missing > 0 ? t({ pl: `Brakuje ${cash(missing)}`, en: `You need ${cash(missing)} more` }) : t({ pl: `Kup za ${cash(item.price)}`, en: `Buy for ${cash(item.price)}` }), () => {
+        change({ money: settings.money - item.price, skins: [...settings.skins, `${kind} ${tried}`], [kind]: tried });
+        sound.money();
+        this.wardrobe(back, kind, tried);
+      }, 'primary');
+      buy.disabled = missing > 0;
+      stage.append(buy);
+    }
+
+    const tabs: [SkinKind, string][] = [['outfit', t({ pl: 'Strój', en: 'Outfit' })], ['hat', t({ pl: 'Czapka', en: 'Hat' })], ['paint', t({ pl: 'Skórka broni', en: 'Weapon skin' })]];
+    const body = element('div', 'wardrobe-body');
+    body.append(stage, list);
+    this.show('wardrobe', this.shopHeader(tabs, kind, (next) => this.wardrobe(back, next)), body);
+  }
+
   /** Zakładki z typami broni i ekwipunkiem. */
   private armoryHeader(back: () => void, shown: GunType | 'gear'): HTMLElement {
+    const tabs: [GunType | 'gear', string][] = [...(Object.keys(GUN_TYPES) as GunType[]).map((type): [GunType, string] => [type, t(GUN_TYPES[type])]), ['gear', t({ pl: 'Ekwipunek', en: 'Gear' })]];
+    return this.shopHeader(tabs, shown, (type) => {
+      if (type === 'gear') return this.gear(back);
+      const guns = GUNS.filter((gun) => gun.type === type);
+      // Najpierw broń w ręku, potem ostatnia kupiona, a na końcu najtańsza.
+      const first = guns.find((gun) => gun.id === settings.gun) ?? guns.filter((gun) => settings.guns[gun.id]).at(-1) ?? guns[0]!;
+      this.armory(back, first.id);
+    });
+  }
+
+  private shopHeader<T extends string>(all: [T, string][], shown: T, open: (id: T) => void): HTMLElement {
     const tabs = element('div', 'group tabs');
     tabs.setAttribute('role', 'tablist');
-    const add = (id: GunType | 'gear', label: string, open: () => void) => {
+    for (const [id, label] of all) {
       const tab = element('button', '') as HTMLButtonElement;
       tab.type = 'button';
       tab.setAttribute('role', 'tab');
@@ -350,17 +427,10 @@ export class Menu {
       tab.textContent = label;
       tab.addEventListener('click', () => {
         sound.tap();
-        open();
+        open(id);
       });
       tabs.append(tab);
-    };
-    for (const type of Object.keys(GUN_TYPES) as GunType[]) {
-      const guns = GUNS.filter((gun) => gun.type === type);
-      // Najpierw broń w ręku, potem ostatnia kupiona, a na końcu najtańsza.
-      const first = guns.find((gun) => gun.id === settings.gun) ?? guns.filter((gun) => settings.guns[gun.id]).at(-1) ?? guns[0]!;
-      add(type, t(GUN_TYPES[type]), () => this.armory(back, first.id));
     }
-    add('gear', t({ pl: 'Ekwipunek', en: 'Gear' }), () => this.gear(back));
     const money = element('b', 'money');
     money.textContent = cash(settings.money);
     const result = element('header', '');
@@ -399,11 +469,8 @@ export class Menu {
   pause(together = false, room: HostRoom | null = null, details = ''): void {
     this.back = () => this.actions.resume();
     const again = () => this.pause(together, room, details);
-    const more = element('div', 'row');
-    more.append(
-      button(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.armory(again)),
-      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(again)),
-    );
+    const more = this.shops(again);
+    more.append(button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(again)));
     const box = element('div', 'box');
     box.append(
       heading(together ? t({ pl: 'Gra trwa dalej', en: 'The game goes on' }) : t({ pl: 'Pauza', en: 'Paused' })),
@@ -503,6 +570,41 @@ function table(world: World, player: Fighter): HTMLElement {
     row.insertCell().textContent = String(fighter.deaths);
   }
   return wrap;
+}
+
+/** Rysuje ludzika na środku płótna. `size` to ile razy jest większy niż w grze. */
+function drawModel(canvas: HTMLCanvasElement, style: number, aim: number, size: number): void {
+  const ctx = canvas.getContext('2d')!;
+  const view = new Projection();
+  const gear = chosenGear();
+  view.mode = 'iso';
+  view.scale = size * 2;
+  view.halfWidth = canvas.width / view.scale / 2;
+  view.halfHeight = canvas.height / view.scale / 2 + 26;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const armor = { helmet: gear & HELMET ? ARMOR.helmet.points : 0, vest: gear & VEST ? ARMOR.vest.points : 0 };
+  drawTallFighter(ctx, view, mannequin(style, chosenGun(), aim, armor), 0, 0);
+}
+
+/** Mały ludzik na karcie. */
+function portrait(style: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [200, 170];
+  drawModel(canvas, style, 0.75, 1.3);
+  return canvas;
+}
+
+/** Duży ludzik, który powoli się obraca, dopóki jest na ekranie. */
+function turntable(style: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [520, 460];
+  const turn = (now: number) => {
+    drawModel(canvas, style, 0.75 + Math.sin(now / 1400) * 1.6, 2.3);
+    if (canvas.isConnected) requestAnimationFrame(turn);
+  };
+  requestAnimationFrame(turn);
+  return canvas;
 }
 
 function bought(id: GearId): Partial<typeof settings> {

@@ -1,4 +1,5 @@
 import type { GearId } from '../game/gear.ts';
+import { styleOf, type Paint } from '../game/skins.ts';
 import type { GunId, ModId } from '../game/guns.ts';
 
 /** Kształty od najciemniejszych do najjaśniejszych. Broń patrzy w prawo, a oś lufy jest na wysokości 34. */
@@ -247,8 +248,21 @@ const ART: Record<GunId, Art> = {
   },
 };
 
+function repaint(color: string, paint: Paint): string {
+  if (!paint.light || !paint.dark) return color;
+  return color === STEEL || color === WOOD || color === SAND || color === GREEN ? paint.light : paint.dark;
+}
+
+function patternOf(paint: Paint): string {
+  const drawing =
+    paint.pattern === 'camo'
+      ? '<path d="M2 4q8-6 14 0t10 2q2 8-8 7T4 12zM24 20q8-4 12 2t-4 8-10-2zM4 24q6-3 9 1t-4 7-8-3z"/>'
+      : '<path d="M4 0h6L2 34h-6zM22 0h5l-8 34h-5zM38 0h6l-8 34h-6z"/>';
+  return `<defs><pattern id="paint-${paint.id}" width="${paint.pattern === 'camo' ? 38 : 34}" height="34" patternUnits="userSpaceOnUse"><g fill="${paint.spots}" opacity="0.85">${drawing}</g></pattern></defs>`;
+}
+
 /** Obrazek broni z boku, z założonymi dodatkami. */
-export function gunPicture(id: GunId, mods: Iterable<ModId> = []): string {
+export function gunPicture(id: GunId, mods: Iterable<ModId> = [], style = 0): string {
   const art = ART[id];
   const on = new Set(mods);
   const parts: Part[] = [];
@@ -256,7 +270,10 @@ export function gunPicture(id: GunId, mods: Iterable<ModId> = []): string {
   parts.push(on.has('magazine') ? art.bigMagazine : art.magazine, ...art.parts);
   if (on.has('barrel')) parts.push(['#ffd98a', `M${art.tip - 32} 27h30v14h-30z`]);
   if (on.has('silencer')) parts.push(['#5f6b8c', `M${art.tip - 4} 25h32v17h-32z`], ['#79869f', `M${art.tip - 4} 25h32v5h-32z`]);
-  return `<svg viewBox="6 0 ${Math.max(180, art.tip + 26)} 96" aria-hidden="true">${parts.map(([color, path]) => `<path fill="${color}" d="${path}"/>`).join('')}</svg>`;
+  const { paint } = styleOf(style);
+  const shapes = parts.map(([color, path]) => `<path fill="${repaint(color, paint)}" d="${path}"/>`).join('');
+  const pattern = paint.pattern ? `${patternOf(paint)}<g fill="url(#paint-${paint.id})">${parts.map(([, path]) => `<path d="${path}"/>`).join('')}</g>` : '';
+  return `<svg viewBox="6 0 ${Math.max(180, art.tip + 26)} 96" aria-hidden="true">${shapes}${pattern}</svg>`;
 }
 
 const GEAR_ART: Record<GearId, Part[]> = {

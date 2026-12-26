@@ -1,4 +1,5 @@
 import { HELMET, VEST } from './game/gear.ts';
+import { styleCode, type SkinKind } from './game/skins.ts';
 import { gunCode, type GunId, type ModId } from './game/guns.ts';
 
 /** Wybory gracza zapamiętane w telefonie. */
@@ -50,6 +51,11 @@ export interface Settings {
   medkits: number;
   helmet: boolean;
   vest: boolean;
+  /** Założony strój, czapka i skórka broni oraz wszystko, co już kupione, na przykład „hat bunny”. */
+  outfit: string;
+  hat: string;
+  paint: string;
+  skins: string[];
 }
 
 const KEY = 'alusshooting.settings';
@@ -77,6 +83,10 @@ const defaults: Settings = {
   medkits: 0,
   helmet: false,
   vest: false,
+  outfit: 'plain',
+  hat: 'cap',
+  paint: 'plain',
+  skins: [],
 };
 
 function load(): Settings {
@@ -111,3 +121,9 @@ export function chosenGear(): number {
 export const TILT_ORDER: Tilt[] = ['low', 'middle', 'high'];
 export const NEAREST = 1.6;
 export const FARTHEST = 0.7;
+
+/** Wygląd gracza jako jedna liczba. `tried` to rzecz tylko przymierzana. */
+export function chosenStyle(tried: Partial<Record<SkinKind, string>> = {}): number {
+  const { outfit, hat, paint } = { outfit: settings.outfit, hat: settings.hat, paint: settings.paint, ...tried };
+  return styleCode(outfit, hat, paint);
+}

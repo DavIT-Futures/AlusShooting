@@ -27,14 +27,16 @@ export interface RemoteControls {
   gun: number;
   /** Hełm i kamizelka. */
   gear: number;
+  /** Strój, czapka i skórka broni. */
+  style: number;
 }
 
 /**
  * id, drużyna, kolor, znaczniki, x, y, kąt * 100, życie, naboje, przeładowanie * 10, osłona * 10, powrót * 10, trafieni, upadki,
- * oślepienie * 10, granaty jako trzy cyfry, broń, hełm * 100 + kamizelka.
+ * oślepienie * 10, granaty jako trzy cyfry, broń, hełm * 100 + kamizelka, wygląd.
  * Same krótkie liczby, bo mała wiadomość łatwiej przechodzi przez słabe łącze.
  */
-type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
+type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
 const HUMAN = 1;
 const ALIVE = 2;
 const LIGHT = 4;
@@ -133,7 +135,7 @@ export class Recorder {
         f.id, f.team, f.look, (f.human ? HUMAN : 0) | (f.alive ? ALIVE : 0) | (f.light ? LIGHT : 0),
         round(f.x, 0), round(f.y, 0), round(f.aim * 100, 0), Math.ceil(f.hp), f.ammo,
         Math.ceil(Math.max(0, f.reloading) * 10), Math.ceil(f.shield * 10), Math.ceil(Math.max(0, f.respawnIn) * 10), f.kills, f.deaths,
-        Math.ceil(f.blind * 10), f.grenades.reduce((sum, count) => sum * 10 + count, 0), f.gun.code, Math.ceil(f.helmet) * 100 + Math.ceil(f.vest),
+        Math.ceil(f.blind * 10), f.grenades.reduce((sum, count) => sum * 10 + count, 0), f.gun.code, Math.ceil(f.helmet) * 100 + Math.ceil(f.vest), f.style,
       ]),
       medkits: world.medkits.map((medkit) => (medkit.returnIn > 0 ? 0 : 1)),
       grenades: world.grenades.map((g) => [g.id, GRENADES.indexOf(g.kind), round(g.x, 0), round(g.y, 0), round(g.z, 0)]),
@@ -160,6 +162,7 @@ export function applyRemote(fighter: Fighter, remote: RemoteControls): void {
   fighter.light = remote.light === true;
   equip(fighter, gunOf(number(remote.gun)).code);
   wear(fighter, number(remote.gear) & 3);
+  fighter.style = number(remote.style) & 4095;
   const pulls = number(remote.pulls);
   const tosses = number(remote.tosses);
   const heals = number(remote.heals);
@@ -277,10 +280,11 @@ export class Mirror {
 
   private place(fighter: Fighter, from: FighterRow, to: FighterRow, part: number, dt: number): void {
     const wasAlive = fighter.alive;
-    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths, blind, grenades, gun, armor] = to;
+    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths, blind, grenades, gun, armor, style] = to;
     Object.assign(fighter, { human: (marks & HUMAN) > 0, alive: (marks & ALIVE) > 0, hp, ammo, kills, deaths });
     Object.assign(fighter, { reloading: reloading / 10, shield: shield / 10, respawnIn: respawnIn / 10, blind: blind / 10 });
     fighter.gun = gunOf(gun);
+    fighter.style = style;
     fighter.helmet = Math.min(ARMOR.helmet.points, Math.floor(armor / 100));
     fighter.vest = Math.min(ARMOR.vest.points, armor % 100);
     fighter.grenades = [Math.floor(grenades / 100), Math.floor(grenades / 10) % 10, grenades % 10];

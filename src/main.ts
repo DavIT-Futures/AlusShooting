@@ -13,7 +13,7 @@ import { t } from './language.ts';
 import { cash, Menu, verdict } from './menu.ts';
 import { applyRemote, Mirror, Recorder, type RemoteControls } from './net/mirror.ts';
 import { GuestRoom, HostRoom } from './net/room.ts';
-import { change, chosenGear, chosenGun, FARTHEST, NEAREST, settings, TILT_ORDER } from './settings.ts';
+import { change, chosenGear, chosenGun, chosenStyle, FARTHEST, NEAREST, settings, TILT_ORDER } from './settings.ts';
 import { sound } from './sound.ts';
 import { confirmStarted, watchForUpdates } from './updates.ts';
 import { Minimap } from './view/minimap.ts';
@@ -342,7 +342,7 @@ function exchange(dt: number): void {
   sendIn = SEND_EVERY;
   if (guest && player) {
     const { moveX, moveY, aim, fire } = player.controls;
-    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, heals, toss: lastToss, gun: chosenGun(), gear: chosenGear() };
+    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, heals, toss: lastToss, gun: chosenGun(), gear: chosenGear(), style: chosenStyle() };
     guest.sendControls(controls);
   }
   if (host && player && host.guests.length > 0) host.sendState(recorder.take(world));
@@ -367,6 +367,7 @@ function step(dt: number): void {
     if (world.player && !guest) {
       equip(world.player, chosenGun());
       wear(world.player, chosenGear());
+      world.player.style = chosenStyle();
     }
     if (mirror) mirror.update(dt);
     else update(world, dt);

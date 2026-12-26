@@ -112,7 +112,7 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   for (let i = 0; i < 60 * 30; i++) {
     if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: Math.sin(i / 50), moveY: 0, aim: i / 60, fire: true });
     const own = mirror.world.player?.controls;
-    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, heals: 0, toss: [0, 0, 0], gun: 0, gear: 0 });
+    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, heals: 0, toss: [0, 0, 0], gun: 0, gear: 0, style: 0 });
     update(host, 1 / 60);
     // Tak jak na łączu: wiadomość to tekst, a stan idzie co trzecią klatkę.
     recorder.note(host.events);
@@ -205,7 +205,7 @@ test('granat wybuchowy rani, oślepiający oślepia, a dymny zasłania', () => {
 test('zgubione wiadomości nie zjadają strzałów z przycisku', () => {
   const world = createWorld(base, ['Tata', 'Aluś']);
   const remote = world.fighters[1]!;
-  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, heals: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0 };
+  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, heals: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0, style: 0 };
   applyRemote(remote, { ...message, pulls: 40 });
   assert.equal(remote.controls.pulls, 0);
   applyRemote(remote, { ...message, pulls: 41 });
@@ -314,7 +314,7 @@ test('hełm i kamizelka biorą na siebie część obrażeń, aż się zużyją',
 test('własna apteczka leczy raz, także na prośbę drugiego telefonu', () => {
   const world = createWorld({ ...base, opponents: 0 }, ['Tata', 'Aluś']);
   const remote = world.fighters[1]!;
-  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0 };
+  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0, style: 0 };
   applyRemote(remote, { ...message, heals: 3 });
   Object.assign(remote, { hp: 20, sinceHurt: 0 });
   for (let i = 0; i < 5; i++) {
