@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { canSee, cellCenter, findPath, lightShape, raycast } from '../src/game/geometry.ts';
+import { MAPS, TILE } from '../src/game/maps.ts';
+import { createWorld, laserOf, update, type Config, type World } from '../src/game/world.ts';
+
+const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5 };
+
+function run(world: World, seconds: number, each?: () => void): void {
+  for (let i = 0; i < seconds * 60 && !world.over; i++) {
+    update(world, 1 / 60);
+    each?.();
+    world.events.length = 0;
+  }
+}
+
+for (const map of MAPS) {
+  test(`${map.id}: mapa jest zamknięta i wszędzie da się dojść`, () => {
+    for (let c = 0; c < map.columns; c++) assert.ok(map.opaque[c] && map.opaque[(map.rows - 1) * map.columns + c]);
+    for (let r = 0; r < map.rows; r++) assert.ok(map.opaque[r * map.columns] && map.opaque[(r + 1) * map.columns - 1]);
+    const start = map.open[0]!;
+    for (const cell of map.open.slice(1)) assert.ok(findPath(map, start, cell).length > 0, `pole ${cell % map.columns},${Math.floor(cell / map.columns)}`);
+    assert.ok(map.lamps.length > 0 && map.medkits.length > 0);
+  });
+
+  for (const mode of ['deathmatch', 'team'] as const) {
+    for (const time of ['day', 'night'] as const) {
+      test(`${map.id}, ${mode}, ${time}: boty walczą i nie wychodzą ze ścian`, () => {
+        const world = createWorld({ ...base, map: map.id, mode, time }, false);
+        run(world, 90, () => {
+          for (const f of world.fighters) {
+            const cell = Math.floor(f.y / TILE) * map.columns + Math.floor(f.x / TILE);
+            assert.equal(map.solid[cell], false);
+          }
+        });
+        const kills = world.fighters.reduce((sum, f) => sum + f.kills, 0);
+        assert.ok(kills >= 3, `tylko ${kills} trafionych`);
+      });
+    }
+  }
+}
+
+test('promień i światło nie przechodzą przez ścianę', () => {
+  const map = MAPS[0]!;
+  const from = { x: 1.5 * TILE, y: 1.5 * TILE };
+  assert.ok(Math.abs(raycast(map, from.x, from.y, -1, 0, 999) - TILE / 2) < 1e-6);
+  const shape = lightShape(map, from.x, from.y, 500);
+  for (let i = 0; i < shape.length; i += 2) assert.ok(shape[i]! >= TILE - 13 && shape[i + 1]! >= TILE - 13);
+  assert.equal(canSee(map, from, cellCenter(map, 5 * map.columns + 8)), false);
+});
+
+test('gracz trafia tego, na kogo świeci laser', () => {
+  const world = createWorld({ ...base, opponents: 1 });
+  const player = world.player!;
+  const enemy = world.fighters[1]!;
+  enemy.brain = null;
+  Object.assign(player, { x: 3 * TILE, y: 17.5 * TILE });
+  Object.assign(enemy, { x: 8 * TILE, y: 17.5 * TILE, shield: 0 });
+  Object.assign(player.controls, { aim: 0, fire: true });
+  player.aim = 0;
+  assert.equal(laserOf(world, player).target, enemy);
+  run(world, 1.5);
+  assert.equal(player.kills, 1);
+});
+
+test('koledzy z drużyny nie robią sobie krzywdy', () => {
+  const world = createWorld({ ...base, mode: 'team', opponents: 2 });
+  const [player, friend] = world.fighters as [any, any];
+  world.fighters.length = 2;
+  friend.brain = null;
+  Object.assign(player, { x: 3 * TILE, y: 17.5 * TILE });
+  Object.assign(friend, { x: 5 * TILE, y: 17.5 * TILE, shield: 0 });
+  Object.assign(player.controls, { aim: 0, fire: true });
+  run(world, 1);
+  assert.equal(friend.hp, 100);
+});
+
+test('mecz kończy się po czasie, a drużyny mają równe składy', () => {
+  const world = createWorld({ ...base, mode: 'team', opponents: 4 });
+  assert.equal(world.fighters.filter((f) => f.team === 0).length, 4);
+  assert.equal(world.fighters.filter((f) => f.team === 1).length, 4);
+  world.goal = 9999;
+  run(world, 301);
+  assert.equal(world.over, true);
+});
+
+test('przetrwanie: fale nadchodzą, a po trzech upadkach jest koniec', () => {
+  const world = createWorld({ ...base, mode: 'survival', difficulty: 'hard', opponents: 3 });
+  run(world, 4);
+  assert.equal(world.wave, 1);
+  assert.equal(world.fighters.length, 4);
+  for (const f of world.fighters) if (!f.human) f.hp = 0.1;
+  world.fighters = world.fighters.filter((f) => f.human);
+  run(world, 5);
+  assert.equal(world.wave, 2);
+  run(world, 240);
+  assert.equal(world.over, true);
+  assert.equal(world.lives, 0);
+});

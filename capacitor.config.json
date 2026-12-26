@@ -1,0 +1,18 @@
+{
+  "appId": "pl.com.davit.alusshooting",
+  "appName": "Alus Shooting",
+  "webDir": "dist",
+  "backgroundColor": "#0a0d1c",
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK",
+      "insetsHandling": "css",
+      "hidden": true
+    },
+    "LiveUpdate": {
+      "readyTimeout": 15000,
+      "autoBlockRolledBackBundles": true,
+      "autoDeleteBundles": true
+    }
+  }
+}

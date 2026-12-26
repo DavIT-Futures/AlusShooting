@@ -1,0 +1,105 @@
+import { areEnemies, MAGAZINE, MAX_HP, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { t } from './language.ts';
+import { LOOKS } from './view/figures.ts';
+
+const FEED_SIZE = 4;
+const FEED_TIME = 4000;
+
+/** Napisy nad grą: życie, naboje, wynik i to, kto kogo trafił. */
+export class Hud {
+  readonly root: HTMLElement;
+  private readonly bar: HTMLElement;
+  private readonly hp: HTMLElement;
+  private readonly ammo: HTMLElement;
+  private readonly score: HTMLElement;
+  private readonly feed: HTMLElement;
+  private readonly notice: HTMLElement;
+  private readonly light: HTMLElement;
+  private noticeUntil = 0;
+  private shown = new Map<HTMLElement, string>();
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    const find = (selector: string) => root.querySelector<HTMLElement>(selector)!;
+    this.bar = find('.health i');
+    this.hp = find('.health b');
+    this.ammo = find('.ammo');
+    this.score = find('.score');
+    this.feed = find('.feed');
+    this.notice = find('.notice');
+    this.light = find('.light');
+  }
+
+  start(): void {
+    this.feed.replaceChildren();
+    this.noticeUntil = 0;
+    this.shown.clear();
+    this.root.querySelector('.light')!.ariaLabel = t({ pl: 'Latarka', en: 'Flashlight' });
+    this.root.querySelector('.reload')!.ariaLabel = t({ pl: 'Przeładuj', en: 'Reload' });
+    this.root.querySelector('.pause')!.ariaLabel = t({ pl: 'Pauza', en: 'Pause' });
+  }
+
+  update(world: World, player: Fighter): void {
+    const hp = Math.max(0, Math.ceil(player.hp));
+    this.bar.style.scale = `${hp / MAX_HP} 1`;
+    this.root.classList.toggle('weak', player.alive && hp <= 35);
+    this.write(this.hp, String(hp));
+    this.write(this.ammo, player.reloading > 0 ? t({ pl: 'Przeładowanie…', en: 'Reloading…' }) : `${player.ammo} / ${MAGAZINE}`);
+    this.light.classList.toggle('on', player.light);
+    this.write(this.score, scoreLine(world, player));
+    if (!player.alive && !world.over) {
+      this.write(this.notice, t({ pl: 'Wracasz za', en: 'Back in' }) + ` ${Math.max(1, Math.ceil(player.respawnIn))}`);
+    } else if (performance.now() > this.noticeUntil) {
+      this.write(this.notice, '');
+    }
+  }
+
+  react(event: WorldEvent, player: Fighter): void {
+    if (event.type === 'wave') this.say(t({ pl: `Fala ${event.number}`, en: `Wave ${event.number}` }));
+    if (event.type !== 'out') return;
+    const item = document.createElement('li');
+    item.append(nameTag(event.by), ' ▸ ', nameTag(event.target));
+    if (event.by === player || event.target === player) item.className = 'mine';
+    this.feed.append(item);
+    while (this.feed.childElementCount > FEED_SIZE) this.feed.firstElementChild!.remove();
+    setTimeout(() => item.remove(), FEED_TIME);
+  }
+
+  say(text: string): void {
+    this.write(this.notice, text);
+    this.noticeUntil = performance.now() + 1800;
+  }
+
+  /** Zmienia napis tylko wtedy, gdy jest inny, żeby nie układać strony od nowa w każdej klatce. */
+  private write(element: HTMLElement, text: string): void {
+    if (this.shown.get(element) === text) return;
+    this.shown.set(element, text);
+    element.innerHTML = text;
+  }
+}
+
+export function nameOf(fighter: Fighter): string {
+  return fighter.human ? t({ pl: 'Ty', en: 'You' }) : fighter.name;
+}
+
+function nameTag(fighter: Fighter): HTMLElement {
+  const tag = document.createElement('span');
+  tag.textContent = nameOf(fighter);
+  tag.style.color = LOOKS[fighter.look % LOOKS.length]!.shirt;
+  return tag;
+}
+
+function scoreLine(world: World, player: Fighter): string {
+  if (world.config.mode === 'survival') {
+    const left = world.fighters.filter((fighter) => areEnemies(player, fighter)).length;
+    return `<b>${t({ pl: 'Fala', en: 'Wave' })} ${world.wave}</b><small>${t({ pl: 'Wrogów', en: 'Enemies' })}: ${left} · ${t({ pl: 'Życia', en: 'Lives' })}: ${world.lives}</small>`;
+  }
+  const seconds = Math.max(0, Math.ceil(world.timeLeft));
+  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  if (world.config.mode === 'team') {
+    const [ours, theirs] = world.teamScore;
+    return `<b><span style="color:${LOOKS[0]!.shirt}">${ours}</span> : <span style="color:${LOOKS[1]!.shirt}">${theirs}</span></b><small>${time} · ${t({ pl: 'do', en: 'to' })} ${world.goal}</small>`;
+  }
+  const place = 1 + world.fighters.filter((fighter) => fighter.kills > player.kills).length;
+  return `<b>${player.kills} / ${world.goal}</b><small>${time} · ${t({ pl: `${place}. miejsce`, en: `Place ${place}` })}</small>`;
+}

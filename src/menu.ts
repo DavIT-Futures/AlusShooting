@@ -1,0 +1,310 @@
+import { version } from '../package.json';
+import { MAPS } from './game/maps.ts';
+import type { Fighter, World } from './game/world.ts';
+import { nameOf } from './hud.ts';
+import { t, type Words } from './language.ts';
+import { PROJECT_URL } from './links.ts';
+import { change, settings, type Difficulty, type FireMode, type ModeId, type TimeOfDay } from './settings.ts';
+import { sound } from './sound.ts';
+import type { Update } from './updates.ts';
+import { LOOKS } from './view/figures.ts';
+import { drawMap } from './view/mapArt.ts';
+
+export interface MenuActions {
+  play(): void;
+  resume(): void;
+  quit(): void;
+}
+
+type Screen = 'none' | 'title' | 'setup' | 'options' | 'pause' | 'results';
+
+const MODES: { id: ModeId; name: Words; about: Words }[] = [
+  { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego, do 15 trafionych', en: 'Everyone for themselves, first to 15' } },
+  { id: 'team', name: { pl: 'Drużynowy', en: 'Team' }, about: { pl: 'Niebiescy na pomarańczowych, do 25', en: 'Blue against orange, first to 25' } },
+  { id: 'survival', name: { pl: 'Przetrwanie', en: 'Survival' }, about: { pl: 'Coraz większe fale i trzy życia', en: 'Growing waves and three lives' } },
+];
+
+const previews = new Map<string, HTMLCanvasElement>();
+
+export class Menu {
+  screen: Screen = 'none';
+  private readonly root: HTMLElement;
+  private readonly actions: MenuActions;
+  private update: Update | null = null;
+  private back: () => void = () => {};
+
+  constructor(root: HTMLElement, actions: MenuActions) {
+    this.root = root;
+    this.actions = actions;
+  }
+
+  offerUpdate(update: Update): void {
+    this.update = update;
+    if (this.screen === 'title') this.title();
+  }
+
+  /** Przycisk „wstecz” w telefonie. Zwraca false, gdy nie ma dokąd wracać. */
+  goBack(): boolean {
+    if (this.screen === 'none' || this.screen === 'title') return false;
+    this.back();
+    return true;
+  }
+
+  close(): void {
+    this.show('none');
+  }
+
+  title(): void {
+    const side = element('div', 'side');
+    side.append(
+      button(t({ pl: 'Graj', en: 'Play' }), () => this.setup(), 'primary big'),
+      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.title())),
+      link(t({ pl: 'Strona projektu', en: 'Project page' }), PROJECT_URL),
+    );
+    const update = this.update;
+    if (update) {
+      side.prepend(button(t({ pl: `Jest nowa wersja ${update.version}! Dotknij`, en: `New version ${update.version}! Tap here` }), () => update.apply(), 'update'));
+    }
+    const name = element('div', 'name');
+    name.innerHTML = `<h1>Alus <span>Shooting</span></h1><p>${t({ pl: 'Wersja', en: 'Version' })} ${version}</p>`;
+    this.show('title', name, side);
+  }
+
+  setup(): void {
+    this.back = () => this.title();
+    const maps = element('div', 'maps');
+    maps.setAttribute('role', 'radiogroup');
+    maps.ariaLabel = t({ pl: 'Mapa', en: 'Map' });
+    for (const map of MAPS) {
+      const card = element('button', 'map') as HTMLButtonElement;
+      card.type = 'button';
+      card.setAttribute('role', 'radio');
+      card.append(preview(map.id), document.createTextNode(t(map.name)));
+      card.addEventListener('click', () => {
+        sound.tap();
+        change({ map: map.id });
+        mark();
+      });
+      card.dataset.id = map.id;
+      maps.append(card);
+    }
+    const mark = () => {
+      for (const card of maps.children as HTMLCollectionOf<HTMLElement>) card.ariaChecked = String(card.dataset.id === settings.map);
+      maps.classList.toggle('night', settings.time === 'night');
+    };
+
+    const about = element('p', 'about');
+    const describe = () => {
+      const best = settings.bestWave[settings.map];
+      about.textContent = t(MODES.find((mode) => mode.id === settings.mode)!.about);
+      if (settings.mode === 'survival' && best) about.textContent += `. ${t({ pl: 'Rekord: fala', en: 'Best: wave' })} ${best}`;
+    };
+    maps.addEventListener('click', describe);
+
+    const choices = element('div', 'choices');
+    choices.append(
+      choice<TimeOfDay>(
+        t({ pl: 'Pora', en: 'Time' }),
+        [['day', t({ pl: 'Dzień', en: 'Day' })], ['night', t({ pl: 'Noc', en: 'Night' })]],
+        settings.time,
+        (time) => {
+          change({ time });
+          mark();
+        },
+      ),
+      choice<ModeId>(t({ pl: 'Tryb', en: 'Mode' }), MODES.map((mode) => [mode.id, t(mode.name)]), settings.mode, (mode) => {
+        change({ mode });
+        describe();
+      }),
+      choice<Difficulty>(
+        t({ pl: 'Poziom', en: 'Level' }),
+        [['easy', t({ pl: 'Łatwy', en: 'Easy' })], ['normal', t({ pl: 'Średni', en: 'Normal' })], ['hard', t({ pl: 'Trudny', en: 'Hard' })]],
+        settings.difficulty,
+        (difficulty) => change({ difficulty }),
+      ),
+      choice<number>(t({ pl: 'Wrogowie', en: 'Enemies' }), [[2, '2'], [3, '3'], [5, '5'], [7, '7']], settings.opponents, (opponents) => change({ opponents })),
+    );
+    mark();
+    describe();
+    this.show(
+      'setup',
+      header(t({ pl: 'Wybierz mapę', en: 'Choose a map' }), () => this.back(), button(t({ pl: 'Start', en: 'Start' }), () => this.actions.play(), 'primary')),
+      maps,
+      choices,
+      about,
+    );
+    maps.querySelector('[aria-checked="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }
+
+  options(back: () => void): void {
+    this.back = back;
+    const choices = element('div', 'choices single');
+    choices.append(
+      choice<FireMode>(
+        t({ pl: 'Strzelanie', en: 'Shooting' }),
+        [['edge', t({ pl: 'Czerwona gałka do końca', en: 'Red stick to the edge' })], ['auto', t({ pl: 'Samo, gdy laser trafi we wroga', en: 'Automatic when the laser is on an enemy' })]],
+        settings.fire,
+        (fire) => change({ fire }),
+      ),
+      choice<string>(t({ pl: 'Dźwięk', en: 'Sound' }), [['on', t({ pl: 'Włączony', en: 'On' })], ['off', t({ pl: 'Wyłączony', en: 'Off' })]], settings.sound ? 'on' : 'off', (value) =>
+        change({ sound: value === 'on' }),
+      ),
+      choice<'pl' | 'en'>(t({ pl: 'Język', en: 'Language' }), [['pl', 'Polski'], ['en', 'English']], settings.language, (language) => {
+        change({ language });
+        document.documentElement.lang = language;
+        this.options(back);
+      }),
+    );
+    const help = element('p', 'about');
+    help.textContent = t({
+      pl: 'Lewe kółko: chodzenie. Czerwone kółko: celowanie laserem. Na komputerze: WASD, mysz, F latarka, R przeładowanie.',
+      en: 'Left circle: walk. Red circle: aim the laser. On a computer: WASD, mouse, F flashlight, R reload.',
+    });
+    this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
+  }
+
+  pause(): void {
+    this.back = () => this.actions.resume();
+    const box = element('div', 'box');
+    box.append(
+      heading(t({ pl: 'Pauza', en: 'Paused' })),
+      button(t({ pl: 'Graj dalej', en: 'Resume' }), () => this.actions.resume(), 'primary'),
+      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause())),
+      button(t({ pl: 'Zakończ grę', en: 'Quit game' }), () => this.actions.quit()),
+    );
+    this.show('pause', box);
+  }
+
+  results(world: World, player: Fighter): void {
+    this.back = () => this.actions.quit();
+    const { title, won } = verdict(world, player);
+    if (won) sound.win();
+    else sound.lose();
+    const box = element('div', 'box');
+    box.append(heading(title));
+    if (world.config.mode !== 'survival') box.append(table(world, player));
+    else {
+      const summary = element('p', 'about');
+      summary.textContent = `${t({ pl: 'Trafieni wrogowie', en: 'Enemies hit' })}: ${player.kills}. ${t({ pl: 'Rekord: fala', en: 'Best: wave' })} ${settings.bestWave[world.map.id] ?? world.wave}`;
+      box.append(summary);
+    }
+    const row = element('div', 'row');
+    row.append(
+      button(t({ pl: 'Jeszcze raz', en: 'Play again' }), () => this.actions.play(), 'primary'),
+      button(t({ pl: 'Zmień mapę', en: 'Change map' }), () => {
+        this.actions.quit();
+        this.setup();
+      }),
+      button(t({ pl: 'Menu', en: 'Menu' }), () => this.actions.quit()),
+    );
+    box.append(row);
+    this.show('results', box);
+  }
+
+  private show(screen: Screen, ...content: HTMLElement[]): void {
+    this.screen = screen;
+    this.root.className = screen;
+    this.root.replaceChildren(...content);
+  }
+}
+
+function verdict(world: World, player: Fighter): { title: string; won: boolean } {
+  if (world.config.mode === 'survival') {
+    return { title: t({ pl: `Koniec na fali ${world.wave}`, en: `You reached wave ${world.wave}` }), won: world.wave > 3 };
+  }
+  if (world.config.mode === 'team') {
+    const [ours, theirs] = world.teamScore;
+    if (ours === theirs) return { title: t({ pl: 'Remis', en: 'Draw' }), won: false };
+    return ours > theirs
+      ? { title: t({ pl: 'Niebiescy wygrywają!', en: 'Blue team wins!' }), won: true }
+      : { title: t({ pl: 'Pomarańczowi wygrywają', en: 'Orange team wins' }), won: false };
+  }
+  const place = 1 + world.fighters.filter((fighter) => fighter.kills > player.kills).length;
+  return place === 1
+    ? { title: t({ pl: 'Wygrywasz!', en: 'You win!' }), won: true }
+    : { title: t({ pl: `Koniec! ${place}. miejsce`, en: `The end! Place ${place}` }), won: false };
+}
+
+function table(world: World, player: Fighter): HTMLElement {
+  const list = [...world.fighters].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  const wrap = element('div', 'table');
+  const rows = list.map(
+    (fighter) =>
+      `<tr${fighter === player ? ' class="mine"' : ''}><td><i style="background:${LOOKS[fighter.look % LOOKS.length]!.shirt}"></i>${nameOf(fighter)}</td><td>${fighter.kills}</td><td>${fighter.deaths}</td></tr>`,
+  );
+  wrap.innerHTML = `<table><thead><tr><th></th><th>${t({ pl: 'Trafieni', en: 'Hits' })}</th><th>${t({ pl: 'Upadki', en: 'Falls' })}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  return wrap;
+}
+
+function preview(id: string): HTMLCanvasElement {
+  let canvas = previews.get(id);
+  if (!canvas) {
+    canvas = drawMap(MAPS.find((map) => map.id === id)!, 0.16);
+    previews.set(id, canvas);
+  }
+  return canvas;
+}
+
+function element(tag: string, className: string): HTMLElement {
+  const result = document.createElement(tag);
+  result.className = className;
+  return result;
+}
+
+function heading(text: string): HTMLElement {
+  const result = element('h2', '');
+  result.textContent = text;
+  return result;
+}
+
+function button(label: string, onPress: () => void, className = ''): HTMLButtonElement {
+  const result = element('button', `button ${className}`) as HTMLButtonElement;
+  result.type = 'button';
+  result.textContent = label;
+  result.addEventListener('click', () => {
+    sound.tap();
+    onPress();
+  });
+  return result;
+}
+
+function link(label: string, url: string): HTMLElement {
+  const result = element('a', 'link') as HTMLAnchorElement;
+  result.href = url;
+  result.target = '_blank';
+  result.rel = 'noopener';
+  result.textContent = label;
+  return result;
+}
+
+function header(title: string, back: () => void, ...more: HTMLElement[]): HTMLElement {
+  const result = element('header', '');
+  const arrow = button('‹', back, 'back');
+  arrow.ariaLabel = t({ pl: 'Wróć', en: 'Back' });
+  result.append(arrow, heading(title), ...more);
+  return result;
+}
+
+function choice<T extends string | number>(label: string, options: [T, string][], current: T, onChange: (value: T) => void): HTMLElement {
+  const result = element('div', 'choice');
+  const name = element('span', 'label');
+  name.textContent = label;
+  const group = element('div', 'group');
+  group.setAttribute('role', 'radiogroup');
+  group.ariaLabel = label;
+  for (const [value, text] of options) {
+    const item = element('button', '') as HTMLButtonElement;
+    item.type = 'button';
+    item.setAttribute('role', 'radio');
+    item.ariaChecked = String(value === current);
+    item.textContent = text;
+    item.addEventListener('click', () => {
+      for (const other of group.children) other.ariaChecked = String(other === item);
+      onChange(value);
+      sound.tap();
+    });
+    group.append(item);
+  }
+  result.append(name, group);
+  return result;
+}

@@ -1,0 +1,52 @@
+/** Wybory gracza zapamiętane w telefonie. */
+export type TimeOfDay = 'day' | 'night';
+export type ModeId = 'deathmatch' | 'team' | 'survival';
+export type Difficulty = 'easy' | 'normal' | 'hard';
+/** `edge`: strzela, gdy czerwona gałka jest wychylona do końca. `auto`: strzela sam, gdy laser trafi we wroga. */
+export type FireMode = 'edge' | 'auto';
+
+export interface Settings {
+  language: 'pl' | 'en';
+  sound: boolean;
+  fire: FireMode;
+  map: string;
+  time: TimeOfDay;
+  mode: ModeId;
+  difficulty: Difficulty;
+  opponents: number;
+  /** Najdalsza fala w trybie Przetrwanie, osobno dla każdej mapy. */
+  bestWave: Record<string, number>;
+}
+
+const KEY = 'alusshooting.settings';
+
+const defaults: Settings = {
+  language: globalThis.navigator?.language?.startsWith('pl') === false ? 'en' : 'pl',
+  sound: true,
+  fire: 'edge',
+  map: 'house',
+  time: 'night',
+  mode: 'deathmatch',
+  difficulty: 'easy',
+  opponents: 3,
+  bestWave: {},
+};
+
+function load(): Settings {
+  try {
+    return { ...defaults, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>) };
+  } catch {
+    return { ...defaults };
+  }
+}
+
+export const settings = load();
+
+export function change(values: Partial<Settings>): void {
+  Object.assign(settings, values);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(settings));
+  } catch {
+    // Bez zapisu gra działa dalej, tylko nie pamięta wyborów.
+  }
+}

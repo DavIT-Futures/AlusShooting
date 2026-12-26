@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#0a0d1c" />
+    <meta name="description" content="Alus Shooting: strzelanka z widokiem z góry" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <title>Alus Shooting</title>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud" hidden>
+      <div class="status">
+        <div class="health"><i></i><b></b></div>
+        <div class="ammo"></div>
+      </div>
+      <div class="score"></div>
+      <ul class="feed"></ul>
+      <div class="notice"></div>
+      <div class="stick move"><i></i></div>
+      <div class="stick aim"><i></i></div>
+      <button class="round light" type="button">
+        <svg viewBox="0 0 24 24"><path d="M3 9h9l4-3v12l-4-3H3zM19 7l3-2M19 12h3M19 17l3 2" /></svg>
+      </button>
+      <button class="round reload" type="button">
+        <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5" /></svg>
+      </button>
+      <button class="round pause" type="button">
+        <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+      </button>
+    </div>
+    <div id="menu"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

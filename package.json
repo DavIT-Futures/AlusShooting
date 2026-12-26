@@ -1,0 +1,29 @@
+{
+  "name": "alusshooting",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types \"test/*.test.ts\"",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "site": "npm run build && node scripts/build-site.mjs",
+    "android": "npm run build && cap sync android"
+  },
+  "nativeVersion": 1,
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
+    "@capawesome/capacitor-live-update": "^9.1.0",
+    "@fontsource/rubik": "^6.0.0",
+    "@fontsource/russo-one": "^6.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

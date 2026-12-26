@@ -1,0 +1,82 @@
+import { settings } from './settings.ts';
+
+/** Proste dźwięki tworzone w locie, bez plików. */
+let context: AudioContext | null = null;
+let hiss: AudioBuffer | null = null;
+
+function audio(): AudioContext | null {
+  if (!settings.sound) return null;
+  try {
+    context ??= new AudioContext();
+  } catch {
+    return null;
+  }
+  // Przeglądarka pozwala na dźwięk dopiero po dotknięciu ekranu.
+  if (context.state === 'suspended' && !document.hidden) void context.resume();
+  return context.state === 'running' ? context : null;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) void context?.suspend();
+  else void context?.resume();
+});
+// Pierwsze dotknięcie odblokowuje dźwięk.
+addEventListener('pointerdown', () => audio(), { passive: true });
+
+function tone(from: number, to: number, seconds: number, type: OscillatorType, volume: number, delay = 0): void {
+  const ctx = audio();
+  if (!ctx || volume < 0.005) return;
+  const start = ctx.currentTime + delay;
+  const osc = new OscillatorNode(ctx, { type, frequency: from });
+  const gain = new GainNode(ctx, { gain: 0 });
+  osc.frequency.setValueAtTime(from, start);
+  osc.frequency.exponentialRampToValueAtTime(to, start + seconds);
+  gain.gain.setValueAtTime(volume, start);
+  gain.gain.exponentialRampToValueAtTime(0.001, start + seconds);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start + seconds);
+}
+
+function noise(seconds: number, volume: number, frequency: number): void {
+  const ctx = audio();
+  if (!ctx || volume < 0.005) return;
+  if (!hiss) {
+    hiss = ctx.createBuffer(1, ctx.sampleRate / 2, ctx.sampleRate);
+    const data = hiss.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  const source = new AudioBufferSourceNode(ctx, { buffer: hiss });
+  const filter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency });
+  const gain = new GainNode(ctx, { gain: volume });
+  gain.gain.setValueAtTime(volume, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + seconds);
+  source.connect(filter).connect(gain).connect(ctx.destination);
+  source.start(0, Math.random() * 0.2);
+  source.stop(ctx.currentTime + seconds);
+}
+
+/** `near` od 0 do 1: jak blisko gracza powstał dźwięk. */
+export const sound = {
+  shot(near: number): void {
+    noise(0.16, 0.38 * near, 900 + 2200 * near);
+    tone(210, 55, 0.1, 'square', 0.12 * near);
+  },
+  hit: () => tone(1150, 900, 0.05, 'square', 0.09),
+  hurt: () => tone(190, 70, 0.16, 'sawtooth', 0.16),
+  out: () => {
+    tone(660, 660, 0.07, 'square', 0.1);
+    tone(990, 990, 0.13, 'square', 0.1, 0.07);
+  },
+  down: () => tone(420, 60, 0.6, 'triangle', 0.3),
+  reload: () => {
+    noise(0.04, 0.3, 3000);
+    tone(1500, 700, 0.04, 'square', 0.05, 0.9);
+  },
+  heal: () => tone(420, 1050, 0.25, 'triangle', 0.25),
+  light: () => noise(0.025, 0.4, 5000),
+  tap: () => tone(620, 780, 0.05, 'square', 0.05),
+  wave: () => [330, 440, 554].forEach((f, i) => tone(f, f, 0.16, 'square', 0.08, i * 0.13)),
+  win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.25, 'square', 0.09, i * 0.15)),
+  lose: () => [392, 330, 262].forEach((f, i) => tone(f, f, 0.3, 'triangle', 0.22, i * 0.22)),
+};
