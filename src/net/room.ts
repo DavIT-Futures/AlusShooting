@@ -3,19 +3,26 @@ import type { Config } from '../game/world.ts';
 import type { RemoteControls, Snapshot } from './mirror.ts';
 
 /** Zwiększ po każdej zmianie wiadomości, żeby telefony z różnymi wersjami gry się nie łączyły. */
-const PROTOCOL = 1;
+const PROTOCOL = 2;
 export const MOST_PLAYERS = 4;
 const CODE_LENGTH = 5;
 const CONNECT_TIMEOUT = 15_000;
+/**
+ * Telefony co sekundę dają sobie znak. Zerwane łącze czasem samo tego nie zgłasza,
+ * więc po tylu sekundach ciszy uznajemy, że drugiego telefonu już nie ma.
+ */
+const SIGN_EVERY = 1000;
+const MOST_MISSED = 12;
 /** Gdy łącze nie nadąża, pomija stan gry zamiast ustawiać go w coraz dłuższej kolejce. */
 const MOST_WAITING_BYTES = 40_000;
 
 type FromHost =
-  | { type: 'players'; names: string[] }
+  | { type: 'room'; names: string[]; plan: Config }
+  | { type: 'sign' }
   | { type: 'start'; config: Config; you: number }
   | { type: 'state'; state: Snapshot }
   | { type: 'lobby' };
-type FromGuest = { type: 'hello'; name: string } | { type: 'controls'; controls: RemoteControls };
+type FromGuest = { type: 'hello'; name: string } | { type: 'begin' } | { type: 'sign' } | { type: 'controls'; controls: RemoteControls };
 
 export type RoomError = 'not-found' | 'full' | 'offline';
 
@@ -60,12 +67,17 @@ export interface Guest {
   /** Numer postaci w trwającej grze. */
   fighter: number | null;
   connection: DataConnection;
+  missed: number;
 }
 
 export interface HostEvents {
   joined(guest: Guest): void;
   left(guest: Guest): void;
   controls(guest: Guest, controls: RemoteControls): void;
+  /** Gość dotknął „Start”. */
+  begin(): void;
+  /** Mapa i tryb wybrane teraz w menu. */
+  plan(): Config;
 }
 
 /** Telefon, który założył grę. Liczy całą rozgrywkę i rozsyła jej stan. */
@@ -74,6 +86,8 @@ export class HostRoom {
   readonly guests: Guest[] = [];
   private readonly peer: Peer;
   private readonly name: string;
+  private readonly events: HostEvents;
+  private readonly timer: ReturnType<typeof setInterval>;
 
   static async open(name: string, events: HostEvents): Promise<HostRoom> {
     for (let attempt = 0; ; attempt++) {
@@ -92,7 +106,9 @@ export class HostRoom {
     this.code = code;
     this.peer = peer;
     this.name = name;
-    peer.on('connection', (connection) => this.accept(connection, events));
+    this.events = events;
+    this.timer = setInterval(() => this.checkGuests(), SIGN_EVERY);
+    peer.on('connection', (connection) => this.accept(connection));
     peer.on('error', console.warn);
     // Bez serwera gra trwa dalej, ale nikt nowy nie dołączy, więc łączy się z nim ponownie.
     peer.on('disconnected', () => setTimeout(() => peer.destroyed || peer.reconnect(), 2000));
@@ -102,28 +118,39 @@ export class HostRoom {
     return [this.name, ...this.guests.map((guest) => guest.name)];
   }
 
-  private accept(connection: DataConnection, events: HostEvents): void {
+  private checkGuests(): void {
+    for (const guest of [...this.guests]) {
+      this.send(guest, { type: 'sign' });
+      if (++guest.missed > MOST_MISSED) guest.connection.close();
+    }
+  }
+
+  private accept(connection: DataConnection): void {
+    const { events } = this;
     let guest: Guest | null = null;
     connection.on('data', (data) => {
       const message = data as FromGuest;
+      if (guest) guest.missed = 0;
       if (message?.type === 'hello' && !guest) {
         if (this.guests.length + 1 >= MOST_PLAYERS) {
           connection.close();
           return;
         }
-        guest = { name: cleanName(message.name) || `Gracz ${this.guests.length + 2}`, fighter: null, connection };
+        guest = { name: cleanName(message.name) || `Gracz ${this.guests.length + 2}`, fighter: null, connection, missed: 0 };
         this.guests.push(guest);
-        this.sendPlayers();
+        this.sendRoom();
         events.joined(guest);
       } else if (message?.type === 'controls' && guest && message.controls) {
         events.controls(guest, message.controls);
+      } else if (message?.type === 'begin' && guest) {
+        events.begin();
       }
     });
     connection.on('close', () => {
       const index = guest ? this.guests.indexOf(guest) : -1;
       if (index < 0) return;
       this.guests.splice(index, 1);
-      this.sendPlayers();
+      this.sendRoom();
       events.left(guest!);
     });
     connection.on('error', console.warn);
@@ -133,8 +160,9 @@ export class HostRoom {
     if (guest.connection.open) void guest.connection.send(message);
   }
 
-  private sendPlayers(): void {
-    for (const guest of this.guests) this.send(guest, { type: 'players', names: this.names });
+  /** Mówi gościom, kto już jest i co wybiera gospodarz. */
+  sendRoom(): void {
+    for (const guest of this.guests) this.send(guest, { type: 'room', names: this.names, plan: this.events.plan() });
   }
 
   start(guest: Guest, config: Config, fighter: number): void {
@@ -158,12 +186,13 @@ export class HostRoom {
   }
 
   close(): void {
+    clearInterval(this.timer);
     this.peer.destroy();
   }
 }
 
 export interface GuestEvents {
-  players(names: string[]): void;
+  room(names: string[], plan: Config): void;
   start(config: Config, you: number): void;
   state(state: Snapshot): void;
   lobby(): void;
@@ -175,6 +204,8 @@ export class GuestRoom {
   private readonly peer: Peer;
   private readonly connection: DataConnection;
   private finished = false;
+  private missed = 0;
+  private readonly timer: ReturnType<typeof setInterval>;
 
   static async join(code: string, name: string, events: GuestEvents): Promise<GuestRoom> {
     let peer: Peer;
@@ -200,35 +231,53 @@ export class GuestRoom {
         // Pierwsza wiadomość znaczy, że gospodarz przyjął gracza.
         if (!room) {
           clearTimeout(timer);
-          room = new GuestRoom(peer, connection);
+          room = new GuestRoom(peer, connection, events);
           resolve(room);
         }
-        if (message.type === 'players') events.players(message.names.map(cleanName));
+        room.missed = 0;
+        if (message.type === 'room') events.room(message.names.map(cleanName), message.plan);
         if (message.type === 'start') events.start(message.config, message.you);
         if (message.type === 'state') events.state(message.state);
         if (message.type === 'lobby') events.lobby();
       });
       connection.on('close', () => {
         fail('full');
-        if (room && !room.finished) {
-          room.close();
-          events.closed();
-        }
+        room?.lose(events);
       });
     });
   }
 
-  private constructor(peer: Peer, connection: DataConnection) {
+  private constructor(peer: Peer, connection: DataConnection, events: GuestEvents) {
     this.peer = peer;
     this.connection = connection;
+    this.timer = setInterval(() => {
+      this.send({ type: 'sign' });
+      if (++this.missed > MOST_MISSED) this.lose(events);
+    }, SIGN_EVERY);
+  }
+
+  private lose(events: GuestEvents): void {
+    if (this.finished) return;
+    this.close();
+    events.closed();
+  }
+
+  private send(message: FromGuest): void {
+    if (this.connection.open) void this.connection.send(message);
+  }
+
+  /** Prosi pierwszy telefon, żeby zaczął grę. */
+  begin(): void {
+    this.send({ type: 'begin' });
   }
 
   sendControls(controls: RemoteControls): void {
-    if (this.connection.open) void this.connection.send({ type: 'controls', controls } satisfies FromGuest);
+    this.send({ type: 'controls', controls });
   }
 
   close(): void {
     this.finished = true;
+    clearInterval(this.timer);
     this.peer.destroy();
   }
 }

@@ -2,7 +2,8 @@ import '@fontsource/russo-one/400.css';
 import '@fontsource/rubik/500.css';
 import '@fontsource/rubik/700.css';
 import './style.css';
-import { addHuman, createWorld, handToBot, update, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { SystemBars } from '@capacitor/core';
+import { addHuman, createWorld, handToBot, update, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
 import { MAPS } from './game/maps.ts';
 import { Hud } from './hud.ts';
 import { Input } from './input.ts';
@@ -13,12 +14,14 @@ import { GuestRoom, HostRoom } from './net/room.ts';
 import { change, settings } from './settings.ts';
 import { sound } from './sound.ts';
 import { confirmStarted, watchForUpdates } from './updates.ts';
+import { Minimap } from './view/minimap.ts';
 import { Renderer } from './view/renderer.ts';
 
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const canvas = find('#view') as HTMLCanvasElement;
 const renderer = new Renderer(canvas);
 const hud = new Hud(find('#hud'));
+const minimap = new Minimap(find('.minimap') as HTMLCanvasElement);
 
 let world: World = demo();
 let focus: Fighter = world.fighters[0]!;
@@ -35,7 +38,7 @@ let sendIn = 0;
 let unsent: ReturnType<typeof flatten> = [];
 let reloadWanted = false;
 
-const menu = new Menu(find('#menu'), { play, resume, quit, hostGame, joinGame, leave });
+const menu = new Menu(find('#menu'), { play, resume, quit, hostGame, joinGame, leave, planChanged: () => host?.sendRoom() });
 const input = new Input(find('#hud'), find('.stick.move'), find('.stick.aim'), { light: toggleLight, pause: togglePause });
 
 /** W tle menu na losowej mapie grają same boty. */
@@ -58,15 +61,23 @@ function begin(next: World): void {
 }
 
 function showGame(): void {
+  // Klawiatura przy wpisywaniu kodu przywraca paski systemu, więc chowa je znowu.
+  SystemBars.hide().catch(() => {});
   hud.start();
   hud.root.hidden = false;
   menu.close();
 }
 
-function play(): void {
+/** Gra według tego, co jest teraz wybrane w menu. */
+function plan(): Config {
   const { map, time, mode, difficulty } = settings;
-  const opponents = host ? settings.opponents : Math.max(2, settings.opponents);
-  const config = { map, time, mode, difficulty, opponents };
+  return { map, time, mode, difficulty, opponents: host ? settings.opponents : Math.max(2, settings.opponents) };
+}
+
+/** Start działa na każdym telefonie, ale grę zawsze zaczyna ten, który ją założył. */
+function play(): void {
+  if (guest) return guest.begin();
+  const config = plan();
   begin(createWorld(config, host?.names ?? ['']));
   // Imiona i postacie są w tej samej kolejności, a pierwsza należy do tego telefonu.
   host?.guests.forEach((other, i) => host!.start(other, config, world.fighters[i + 1]!.id));
@@ -112,17 +123,21 @@ async function hostGame(name: string): Promise<void> {
       const fighter = world.fighters.find((one) => one.id === other.fighter);
       if (fighter?.human) applyRemote(fighter, controls);
     },
+    begin() {
+      if (!world.player || world.over) play();
+    },
+    plan,
   });
   stayAwake();
   menu.setup(host);
 }
 
 async function joinGame(code: string, name: string): Promise<void> {
-  let players: string[] = [];
+  let show = () => {};
   guest = await GuestRoom.join(code, name, {
-    players(names) {
-      players = names;
-      if (!mirror) menu.waiting(players);
+    room(names, chosen) {
+      show = () => menu.waiting(names, chosen);
+      if (!mirror) show();
     },
     start(config, you) {
       const next = createWorld(config, []);
@@ -135,11 +150,12 @@ async function joinGame(code: string, name: string): Promise<void> {
       mirror = null;
       hud.root.hidden = true;
       begin(demo());
-      menu.waiting(players);
+      show();
     },
     closed() {
       leave();
-      menu.together(t({ pl: 'Połączenie z drugim telefonem się skończyło.', en: 'The other phone disconnected.' }));
+      // Kod jest już wpisany, więc wystarczy dotknąć „Dołącz”.
+      menu.together(t({ pl: 'Połączenie się urwało. Dotknij „Dołącz”, żeby wrócić.', en: 'The connection was lost. Tap “Join” to come back.' }), code);
     },
   });
   stayAwake();
@@ -155,7 +171,7 @@ function pause(): void {
   paused = true;
   input.clear();
   world.player.controls = { ...world.player.controls, moveX: 0, moveY: 0, fire: false };
-  menu.pause(host !== null || guest !== null);
+  menu.pause(host !== null || guest !== null, host);
 }
 
 function resume(): void {
@@ -271,6 +287,7 @@ function step(dt: number): void {
     }
     world.events.length = 0;
     if (player) hud.update(world, player);
+    minimap.draw(world);
     if (mirror && mirror.silence > 2 && !world.over) hud.say(t({ pl: 'Czekam na drugi telefon…', en: 'Waiting for the other phone…' }));
   }
   const { player } = world;

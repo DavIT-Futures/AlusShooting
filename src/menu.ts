@@ -1,6 +1,6 @@
 import { version } from '../package.json';
 import { MAPS } from './game/maps.ts';
-import type { Fighter, World } from './game/world.ts';
+import type { Config, Fighter, World } from './game/world.ts';
 import { nameOf } from './hud.ts';
 import { t, type Words } from './language.ts';
 import { PROJECT_URL } from './links.ts';
@@ -18,6 +18,8 @@ export interface MenuActions {
   hostGame(name: string): Promise<void>;
   joinGame(code: string, name: string): Promise<void>;
   leave(): void;
+  /** Zmieniła się mapa, pora, tryb, poziom albo liczba wrogów. */
+  planChanged(): void;
 }
 
 type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'pause' | 'results';
@@ -76,11 +78,11 @@ export class Menu {
   }
 
   /** Gra na kilku telefonach: jeden zakłada grę, a reszta wpisuje jego kod. */
-  together(problem = ''): void {
+  together(problem = '', lastCode = ''): void {
     this.back = () => this.title();
     const name = input(t({ pl: 'Twoje imię', en: 'Your name' }), settings.name);
     name.maxLength = 12;
-    const code = input(t({ pl: 'Kod gry', en: 'Game code' }), '');
+    const code = input(t({ pl: 'Kod gry', en: 'Game code' }), lastCode);
     code.inputMode = 'numeric';
     code.maxLength = 5;
     const status = element('p', 'about');
@@ -117,13 +119,26 @@ export class Menu {
     this.show('together', header(t({ pl: 'Graj razem', en: 'Play together' }), () => this.back()), field(t({ pl: 'Twoje imię', en: 'Your name' }), name), halves, status);
   }
 
-  /** Drugi telefon czeka, aż pierwszy wybierze mapę. */
-  waiting(names: string[]): void {
+  /** Drugi telefon widzi na bieżąco, co wybiera pierwszy, i też może zacząć grę. */
+  waiting(names: string[], plan: Config): void {
     this.back = () => this.actions.leave();
     const box = element('div', 'box');
     const text = element('p', 'about');
-    text.textContent = t({ pl: 'Mapę i tryb wybiera telefon, który założył grę. Zaraz zaczynamy.', en: 'The phone that started the game picks the map and mode. Almost there.' });
-    box.append(heading(t({ pl: 'Połączono!', en: 'Connected!' })), playerList(names), text, button(t({ pl: 'Wyjdź', en: 'Leave' }), () => this.actions.leave()));
+    const mode = MODES.find((one) => one.id === plan.mode);
+    const map = MAPS.find((one) => one.id === plan.map);
+    const choice = [map && t(map.name), plan.time === 'day' ? t({ pl: 'Dzień', en: 'Day' }) : t({ pl: 'Noc', en: 'Night' }), mode && t(mode.name)];
+    text.append(`${names[0] ?? ''}: `, strong(choice.filter(Boolean).join(', ')));
+    const start = button(t({ pl: 'Start', en: 'Start' }), () => {
+      start.disabled = true;
+      start.textContent = t({ pl: 'Zaczynamy…', en: 'Starting…' });
+      this.actions.play();
+      // Gdyby prośba przepadła, można dotknąć jeszcze raz.
+      setTimeout(() => {
+        start.disabled = false;
+        start.textContent = t({ pl: 'Start', en: 'Start' });
+      }, 3000);
+    }, 'primary');
+    box.append(heading(t({ pl: 'Połączono!', en: 'Connected!' })), playerList(names), text, start, button(t({ pl: 'Wyjdź', en: 'Leave' }), () => this.actions.leave()));
     this.show('waiting', box);
   }
 
@@ -161,6 +176,8 @@ export class Menu {
     maps.addEventListener('click', describe);
 
     const choices = element('div', 'choices');
+    choices.addEventListener('click', () => this.actions.planChanged());
+    maps.addEventListener('click', () => this.actions.planChanged());
     choices.append(
       choice<TimeOfDay>(
         t({ pl: 'Pora', en: 'Time' }),
@@ -222,15 +239,17 @@ export class Menu {
     this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
   }
 
-  pause(together = false): void {
+  pause(together = false, room: HostRoom | null = null): void {
     this.back = () => this.actions.resume();
     const box = element('div', 'box');
     box.append(
       heading(together ? t({ pl: 'Gra trwa dalej', en: 'The game goes on' }) : t({ pl: 'Pauza', en: 'Paused' })),
       button(t({ pl: 'Graj dalej', en: 'Resume' }), () => this.actions.resume(), 'primary'),
-      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause(together))),
+      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause(together, room))),
       button(t({ pl: 'Zakończ grę', en: 'Quit game' }), () => this.actions.quit()),
     );
+    // Kto wypadł z gry, może wrócić tym samym kodem.
+    if (room) box.firstElementChild!.after(roomInfo(room));
     this.show('pause', box);
   }
 
@@ -248,9 +267,12 @@ export class Menu {
       box.append(summary);
     }
     if (waits) {
-      const text = element('p', 'about');
-      text.textContent = t({ pl: 'Następną grę zaczyna telefon, który ją założył.', en: 'The phone that started the game begins the next one.' });
-      box.append(text, button(t({ pl: 'Wyjdź', en: 'Leave' }), () => this.actions.leave()));
+      const row = element('div', 'row');
+      row.append(
+        button(t({ pl: 'Jeszcze raz', en: 'Play again' }), () => this.actions.play(), 'primary'),
+        button(t({ pl: 'Wyjdź', en: 'Leave' }), () => this.actions.leave()),
+      );
+      box.append(row);
       this.show('results', box);
       return;
     }
@@ -367,6 +389,12 @@ function field(label: string, control: HTMLInputElement): HTMLElement {
 function element(tag: string, className: string): HTMLElement {
   const result = document.createElement(tag);
   result.className = className;
+  return result;
+}
+
+function strong(text: string): HTMLElement {
+  const result = element('strong', '');
+  result.textContent = text;
   return result;
 }
 
