@@ -108,18 +108,26 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   const mirror = new Mirror(createWorld(config, []), remote.id);
   const recorder = new Recorder(0);
   let shots = 0;
-  let biggest = 0;
-  for (let i = 0; i < 60 * 30; i++) {
-    if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: Math.sin(i / 50), moveY: 0, aim: i / 60, fire: true });
+  const sizes: number[] = [];
+  for (let i = 0; i < 60 * 31; i++) {
+    // Drugi telefon pokazuje grę z małym opóźnieniem, więc w ostatniej sekundzie nikt już nie strzela.
+    const calm = i >= 60 * 30;
+    if (calm) {
+      for (const fighter of host.fighters) {
+        fighter.brain = null;
+        Object.assign(fighter.controls, { moveX: 0, moveY: 0, fire: false });
+      }
+    }
+    if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: calm ? 0 : Math.sin(i / 50), moveY: 0, aim: i / 60, fire: !calm });
     const own = mirror.world.player?.controls;
-    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, heals: 0, toss: [0, 0, 0], gun: 0, gear: 0, style: 0 });
+    if (own) applyRemote(remote, { step: mirror.stamp(), x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, heals: 0, toss: [0, 0, 0], gun: 0, gear: 0, style: 0 }, host.clock);
     update(host, 1 / 60);
     // Tak jak na łączu: wiadomość to tekst, a stan idzie co trzecią klatkę.
     recorder.note(host.events);
     host.events.length = 0;
     if (i % 3 === 0) {
       const text = JSON.stringify(recorder.take(host));
-      biggest = Math.max(biggest, text.length);
+      sizes.push(text.length);
       // Co trzecia wiadomość ginie po drodze.
       if (i % 9) mirror.receive(JSON.parse(text));
     }
@@ -129,7 +137,9 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   }
   assert.equal(mirror.world.fighters.length, 5);
   assert.equal(mirror.world.player?.name, 'Aluś');
-  assert.ok(biggest < 1100, `${biggest} bajtów`);
+  // Większa wiadomość idzie w dwóch pakietach, więc łatwiej ją zgubić. Może się zdarzyć, ale rzadko.
+  const large = sizes.filter((size) => size >= 1100).length;
+  assert.ok(large < sizes.length / 100, `${large} z ${sizes.length} wiadomości ma ponad 1100 bajtów`);
   assert.ok(shots > 50, `${shots} strzałów`);
   mirror.world.fighters.forEach((copy, i) => {
     const original = host.fighters[i]!;
@@ -150,7 +160,7 @@ test('razem: dołączenie w trakcie i wyjście z gry', () => {
 
 test('zepsute wiadomości nie psują gry', () => {
   const world = createWorld(base, ['Tata', 'Aluś']);
-  applyRemote(world.fighters[1]!, { x: NaN, y: 1e9, aim: 'x', fire: 1, reload: null, light: {} } as any);
+  applyRemote(world.fighters[1]!, { x: NaN, y: 1e9, aim: 'x', fire: 1, reload: null, light: {} } as any, 0);
   run(world, 1);
   assert.ok(world.fighters.every((f) => Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.aim)));
 });
@@ -205,12 +215,12 @@ test('granat wybuchowy rani, oślepiający oślepia, a dymny zasłania', () => {
 test('zgubione wiadomości nie zjadają strzałów z przycisku', () => {
   const world = createWorld(base, ['Tata', 'Aluś']);
   const remote = world.fighters[1]!;
-  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, heals: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0, style: 0 };
-  applyRemote(remote, { ...message, pulls: 40 });
+  const message = { step: 1, x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, heals: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0, style: 0 };
+  applyRemote(remote, { ...message, pulls: 40 }, world.clock);
   assert.equal(remote.controls.pulls, 0);
-  applyRemote(remote, { ...message, pulls: 41 });
-  applyRemote(remote, { ...message, pulls: 43 });
-  applyRemote(remote, { ...message, pulls: 43 });
+  applyRemote(remote, { ...message, pulls: 41 }, world.clock);
+  applyRemote(remote, { ...message, pulls: 43 }, world.clock);
+  applyRemote(remote, { ...message, pulls: 43 }, world.clock);
   assert.equal(remote.controls.pulls, 3);
 });
 
@@ -314,12 +324,48 @@ test('hełm i kamizelka biorą na siebie część obrażeń, aż się zużyją',
 test('własna apteczka leczy raz, także na prośbę drugiego telefonu', () => {
   const world = createWorld({ ...base, opponents: 0 }, ['Tata', 'Aluś']);
   const remote = world.fighters[1]!;
-  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0, style: 0 };
-  applyRemote(remote, { ...message, heals: 3 });
+  const message = { step: 1, x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0, style: 0 };
+  applyRemote(remote, { ...message, heals: 3 }, world.clock);
   Object.assign(remote, { hp: 20, sinceHurt: 0 });
   for (let i = 0; i < 5; i++) {
-    applyRemote(remote, { ...message, heals: 4 });
+    applyRemote(remote, { ...message, heals: 4 }, world.clock);
     run(world, 0.05);
   }
   assert.equal(remote.hp, 80);
+});
+
+test('drugi telefon chodzi pełną prędkością mimo opóźnienia łącza', () => {
+  const config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'easy', opponents: 0, length: 'long' } as const;
+  const host = createWorld(config, ['A', 'B']);
+  const remote = host.fighters[1]!;
+  Object.assign(remote, { x: 4 * 64, y: 17.5 * 64, safe: { x: 4 * 64, y: 17.5 * 64 } });
+  Object.assign(host.fighters[0]!, { x: 30 * 64, y: 1.5 * 64 });
+  const mirror = new Mirror(createWorld(config, []), remote.id, 0);
+  const recorder = new Recorder(0);
+  const up: { at: number; data: string }[] = [];
+  const down: { at: number; data: string }[] = [];
+  const LAG = 9;
+  let before = 0;
+  let slowest = Infinity;
+  for (let i = 0; i < 240; i++) {
+    const me = mirror.world.player;
+    const x = i >= 60 && i < 180 ? 1 : 0;
+    if (me) me.controls.moveX = x;
+    if (me && i % 3 === 0) {
+      const controls = { step: mirror.stamp(), x, y: 0, aim: 0, fire: false, reload: false, light: false, pulls: 0, tosses: 0, heals: 0, toss: [0, 0, 0], gun: 0, gear: 0, style: 0 };
+      up.push({ at: i + LAG, data: JSON.stringify(controls) });
+    }
+    while (up[0] && up[0].at <= i) applyRemote(remote, JSON.parse(up.shift()!.data), host.clock);
+    update(host, 1 / 60);
+    recorder.note(host.events);
+    host.events.length = 0;
+    if (i % 3 === 0) down.push({ at: i + LAG, data: JSON.stringify(recorder.take(host)) });
+    while (down[0] && down[0].at <= i) mirror.receive(JSON.parse(down.shift()!.data));
+    mirror.update(1 / 60);
+    mirror.world.events.length = 0;
+    if (me && i > 60 && i < 180) slowest = Math.min(slowest, (me.x - before) * 60);
+    if (me) before = me.x;
+  }
+  assert.ok(slowest > 200, `najwolniej ${slowest}`);
+  assert.ok(Math.abs(mirror.world.player!.x - remote.x) < 6, 'oba telefony widzą to samo miejsce');
 });

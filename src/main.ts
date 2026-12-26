@@ -143,7 +143,7 @@ async function hostGame(name: string): Promise<void> {
     },
     controls(other, controls) {
       const fighter = world.fighters.find((one) => one.id === other.fighter);
-      if (fighter?.human) applyRemote(fighter, controls);
+      if (fighter?.human) applyRemote(fighter, controls, world.clock);
     },
     begin() {
       if (!world.player || world.over) play();
@@ -332,17 +332,26 @@ function playSound(event: WorldEvent, player: Fighter): void {
   }
 }
 
+const LEAST_GAP = 1 / 40;
+let lastMoves = { moveX: 0, moveY: 0, fire: false };
+function movesChanged({ controls }: Fighter): boolean {
+  return controls.fire !== lastMoves.fire || Math.hypot(controls.moveX - lastMoves.moveX, controls.moveY - lastMoves.moveY) > 0.25;
+}
+
 /** Drugi telefon wysyła tylko ruchy, a pierwszy stan całej gry. */
 function exchange(dt: number): void {
   const { player } = world;
   if (guest && player?.controls.reload) reloadRepeats = 5;
   if (host && player && host.guests.length > 0) recorder.note(world.events);
   sendIn -= dt;
-  if (sendIn > 0) return;
+  // Zmianę kierunku albo strzał wysyła od razu, bez czekania na swoją kolej.
+  const hurry = guest && player && sendIn < SEND_EVERY - LEAST_GAP && movesChanged(player);
+  if (sendIn > 0 && !hurry) return;
   sendIn = SEND_EVERY;
-  if (guest && player) {
+  if (guest && player && mirror) {
     const { moveX, moveY, aim, fire } = player.controls;
-    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, heals, toss: lastToss, gun: chosenGun(), gear: chosenGear(), style: chosenStyle() };
+    lastMoves = { moveX, moveY, fire };
+    const controls: RemoteControls = { step: mirror.stamp(), x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, heals, toss: lastToss, gun: chosenGun(), gear: chosenGear(), style: chosenStyle() };
     guest.sendControls(controls);
   }
   if (host && player && host.guests.length > 0) host.sendState(recorder.take(world));

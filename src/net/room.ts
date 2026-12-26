@@ -5,7 +5,7 @@ import { isRelayKey, newRelayKey, type RelayKey } from './relay.ts';
 import type { RemoteControls, Snapshot } from './mirror.ts';
 
 /** Zwiększ po każdej zmianie wiadomości, żeby telefony z różnymi wersjami gry się nie łączyły. */
-const PROTOCOL = 8;
+const PROTOCOL = 9;
 export const MOST_PLAYERS = 4;
 const CODE_LENGTH = 5;
 const CONNECT_TIMEOUT = 25_000;

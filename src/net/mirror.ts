@@ -11,6 +11,8 @@ const REPEATS = 4;
 
 /** Sterowanie wysyłane do telefonu, który założył grę. */
 export interface RemoteControls {
+  /** Numer tej wiadomości z `Mirror.stamp`. */
+  step: number;
   x: number;
   y: number;
   aim: number;
@@ -80,11 +82,18 @@ export interface Snapshot {
   /** Uszkodzone pola: numer * 20 + stopień od 0 do 19, też po kilka naraz. */
   cracks: number[];
   events: FlatEvent[];
+  /** Które ruchy każdego gościa już działają: numer postaci, numer wiadomości i ile ms temu doszła. */
+  echo: [number, number, number][];
 }
 
 const FIGHTER_KEYS = ['by', 'target', 'who'];
 const NEWEST = 5;
 const OLDER = 5;
+/** Różnice miejsca mojego ludzika: takiej nie widać, a taka to już powrót do gry w innym miejscu. */
+const SMALL_MISS = 2.5;
+const FAR_MISS = 130;
+/** Tyle klatek wstecz pamięta drugi telefon, czyli około dwóch sekund. */
+const MOST_TRACK = 150;
 const CRACK_STEPS = 20;
 const round = (value: number, digits: number) => Number(value.toFixed(digits));
 
@@ -143,6 +152,7 @@ export class Recorder {
       broken: this.some([...world.map.broken.keys()], 'broken'),
       cracks: this.some([...world.map.cracks].map(([cell, damage]) => cell * CRACK_STEPS + Math.min(CRACK_STEPS - 1, Math.floor(damage * CRACK_STEPS))), 'cracks'),
       events: this.recent.flat(),
+      echo: world.fighters.filter((f) => f.human && f.remoteStep > 0).map((f) => [f.id, f.remoteStep, round((world.clock - f.remoteAt) * 1000, 0)]),
     };
     this.recent.push([]);
     if (this.recent.length > REPEATS) this.recent.shift();
@@ -151,9 +161,11 @@ export class Recorder {
 }
 
 /** Wpisuje ruchy z drugiego telefonu. Nie ufa im, bo mogły przyjść z zepsutej albo zmienionej gry. */
-export function applyRemote(fighter: Fighter, remote: RemoteControls): void {
+export function applyRemote(fighter: Fighter, remote: RemoteControls, now: number): void {
   const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
   const { controls } = fighter;
+  fighter.remoteStep = number(remote.step);
+  fighter.remoteAt = now;
   controls.moveX = Math.max(-1, Math.min(1, number(remote.x)));
   controls.moveY = Math.max(-1, Math.min(1, number(remote.y)));
   controls.aim = number(remote.aim);
@@ -190,6 +202,13 @@ export class Mirror {
   private delay = LEAST_DELAY;
   /** Czas od ostatniej wiadomości. */
   silence = 0;
+  /** Zegar tego telefonu, chwile wysłania ruchów i miejsca, w których był wtedy mój ludzik. */
+  private time = 0;
+  private step = 0;
+  private readonly sentAt = new Map<number, number>();
+  private track: { time: number; x: number; y: number }[] = [];
+  /** O ile trzeba jeszcze przesunąć mojego ludzika, żeby zgadzał się z pierwszym telefonem. */
+  private miss = { x: 0, y: 0 };
 
   constructor(world: World, you: number, game = 0) {
     this.game = game;
@@ -214,10 +233,54 @@ export class Mirror {
     if (!latest) this.world.clock = snapshot.clock - this.delay;
     this.snapshots.push(snapshot);
     if (this.snapshots.length > 30) this.snapshots.shift();
+    this.compare(snapshot);
+  }
+
+  /** Numer dla wysyłanych właśnie ruchów. */
+  stamp(): number {
+    this.sentAt.set(++this.step, this.time);
+    this.sentAt.delete(this.step - 200);
+    return this.step;
+  }
+
+  /**
+   * Porównuje miejsce z pierwszego telefonu z tym, gdzie mój ludzik był po tych samych ruchach.
+   * Dzięki temu opóźnienie łącza nie cofa go w czasie chodzenia.
+   */
+  private compare(snapshot: Snapshot): void {
+    const row = snapshot.fighters.find(([id]) => id === this.you);
+    const echo = snapshot.echo.find(([id]) => id === this.you);
+    const sent = echo && this.sentAt.get(echo[1]);
+    if (!row || !echo || sent === undefined || !(row[3] & ALIVE)) return;
+    const when = sent + echo[2] / 1000;
+    const next = this.track.findIndex(({ time }) => time >= when);
+    if (next < 1) return;
+    const [a, b] = [this.track[next - 1]!, this.track[next]!];
+    const part = (when - a.time) / (b.time - a.time || 1);
+    this.miss = { x: row[4] - (a.x + (b.x - a.x) * part), y: row[5] - (a.y + (b.y - a.y) * part) };
+  }
+
+  /** Powoli poprawia różnicę, a bardzo dużą od razu. */
+  private correct(player: Fighter, dt: number): void {
+    const { miss } = this;
+    const distance = Math.hypot(miss.x, miss.y);
+    const pull = distance > FAR_MISS ? 1 : distance < SMALL_MISS ? 0 : Math.min(1, dt * 7);
+    const [dx, dy] = [miss.x * pull, miss.y * pull];
+    player.x += dx;
+    player.y += dy;
+    miss.x -= dx;
+    miss.y -= dy;
+    for (const spot of this.track) {
+      spot.x += dx;
+      spot.y += dy;
+    }
+    this.track.push({ time: this.time, x: player.x, y: player.y });
+    if (this.track.length > MOST_TRACK) this.track.shift();
   }
 
   update(dt: number): void {
     const { world } = this;
+    this.time += dt;
     const latest = this.snapshots.at(-1);
     this.silence += dt;
     if (!latest) return;
@@ -295,7 +358,7 @@ export class Mirror {
     const y = jumped ? toY : from[5] + (toY - from[5]) * part;
 
     if (fighter === this.world.player && fighter.alive && wasAlive) {
-      // Swój ludzik rusza się od razu, a potem lekko poprawia miejsce według pierwszego telefonu.
+      // Swój ludzik rusza się od razu, a miejsce poprawia dopiero według pierwszego telefonu.
       moveFighter(fighter, dt);
       settle(this.world, fighter);
       // Swoje strzały też widać i słychać od razu, a o trafieniach decyduje pierwszy telefon.
@@ -303,11 +366,12 @@ export class Mirror {
       if (reloading > 0 || ammo <= 0) fighter.controls.pulls = 0;
       else shoot(this.world, fighter);
       fighter.controls.toss = null;
-      const [dx, dy] = [toX - fighter.x, toY - fighter.y];
-      const pull = Math.hypot(dx, dy) > 130 ? 1 : Math.min(1, dt * 5);
-      fighter.x += dx * pull;
-      fighter.y += dy * pull;
+      this.correct(fighter, dt);
       return;
+    }
+    if (fighter === this.world.player) {
+      this.track = [];
+      this.miss = { x: 0, y: 0 };
     }
     fighter.sinceShot += dt;
     fighter.sinceHurt += dt;

@@ -140,6 +140,9 @@ export interface Fighter extends Point {
   remotePulls: number;
   remoteTosses: number;
   remoteHeals: number;
+  /** Numer ostatnich ruchów z drugiego telefonu i chwila, w której doszły. */
+  remoteStep: number;
+  remoteAt: number;
   /** Czas od ostatniego strzału i od ostatniego trafienia. */
   sinceShot: number;
   sinceHurt: number;
@@ -338,6 +341,8 @@ export function createFighter(world: World, identity: Identity): Fighter {
     remotePulls: -1,
     remoteTosses: -1,
     remoteHeals: -1,
+    remoteStep: 0,
+    remoteAt: 0,
     sinceShot: 99,
     sinceHurt: 99,
     gun,
