@@ -14,6 +14,8 @@ export const LAMP_REACH = 250;
 const WALK_SPEED = 225;
 const BULLET_SPEED = 1500;
 const BULLET_DAMAGE = 18;
+/** Słabsi przeciwnicy zadają też mniejsze obrażenia, żeby gracz miał czas zareagować. */
+const BOT_DAMAGE = { easy: 7, normal: 11, hard: 16 };
 const FIRE_EVERY = 0.14;
 const RELOAD_TIME = 1.4;
 const MUZZLE = 40;
@@ -86,8 +88,7 @@ export interface Medkit extends Point {
 }
 
 export type WorldEvent =
-  | { type: 'shot'; by: Fighter; x: number; y: number }
-  | { type: 'empty'; by: Fighter }
+  | { type: 'shot'; by: Fighter; x: number; y: number; dx: number; dy: number }
   | { type: 'reload'; by: Fighter }
   | { type: 'wall'; x: number; y: number; dx: number; dy: number }
   | { type: 'hit'; target: Fighter; by: Fighter; x: number; y: number }
@@ -106,7 +107,9 @@ export interface World {
   map: GameMap;
   config: Config;
   fighters: Fighter[];
+  /** Postać gracza przy tym telefonie. */
   player: Fighter | null;
+  nextId: number;
   bullets: Bullet[];
   medkits: Medkit[];
   events: WorldEvent[];
@@ -123,14 +126,15 @@ export interface World {
 
 const NAMES = ['Kefir', 'Pestka', 'Bigos', 'Żbik', 'Kluska', 'Turbo', 'Ogórek', 'Rosół', 'Pierog', 'Borsuk', 'Kisiel', 'Wafel'];
 
-/** Bez gracza (`withPlayer: false`) grają same boty, na przykład w tle ekranu tytułowego. */
-export function createWorld(config: Config, withPlayer = true): World {
+/** `humans` to imiona ludzi, a pierwszy z nich gra przy tym telefonie. Bez nich grają same boty, na przykład w tle menu. */
+export function createWorld(config: Config, humans: string[] = ['']): World {
   const map = mapById(config.map);
   const world: World = {
     map,
     config,
     fighters: [],
     player: null,
+    nextId: 0,
     bullets: [],
     medkits: map.medkits.map((point) => ({ ...point, returnIn: 0 })),
     events: [],
@@ -143,25 +147,53 @@ export function createWorld(config: Config, withPlayer = true): World {
     lives: 3,
     over: false,
   };
-  if (withPlayer) world.player = addFighter(world, 0, 0, true);
+  for (const name of humans) addHuman(world, name);
+  world.player = world.fighters[0] ?? null;
   if (config.mode === 'deathmatch') {
-    for (let i = 1; i <= config.opponents; i++) addFighter(world, i, i);
+    for (let i = 0; i < config.opponents; i++) addBot(world, world.nextId, world.nextId);
   } else if (config.mode === 'team') {
-    for (let i = 1; i < config.opponents; i++) addFighter(world, 0, 0);
-    for (let i = 0; i < config.opponents; i++) addFighter(world, 1, 1);
+    const size = Math.max(config.opponents, humans.length);
+    for (let i = humans.length; i < size; i++) addBot(world, 0, 0);
+    for (let i = 0; i < size; i++) addBot(world, 1, 1);
   }
   return world;
 }
 
-function addFighter(world: World, team: number, look: number, human = false): Fighter {
-  const id = world.fighters.length;
-  const fighter: Fighter = {
-    id,
-    name: human ? '' : NAMES[id % NAMES.length]!,
-    team,
-    look,
-    human,
-    brain: human ? null : newBrain(),
+/** Człowiek może dołączyć także w trakcie gry. */
+export function addHuman(world: World, name: string): Fighter {
+  const own = world.config.mode === 'deathmatch' ? world.nextId : 0;
+  return addFighter(world, { id: world.nextId, name, team: own, look: own, human: true });
+}
+
+function addBot(world: World, team: number, look: number): Fighter {
+  return addFighter(world, { id: world.nextId, name: NAMES[world.nextId % NAMES.length]!, team, look, human: false });
+}
+
+/** Gdy ktoś wyjdzie z gry, jego ludzikiem dalej kieruje bot. */
+export function handToBot(world: World, fighter: Fighter): void {
+  if (world.config.mode === 'survival') {
+    world.fighters = world.fighters.filter((other) => other !== fighter);
+    return;
+  }
+  fighter.human = false;
+  fighter.brain = newBrain();
+  fighter.damage = BOT_DAMAGE[world.config.difficulty];
+}
+
+type Identity = Pick<Fighter, 'id' | 'name' | 'team' | 'look' | 'human'>;
+
+function addFighter(world: World, identity: Identity): Fighter {
+  const fighter = createFighter(world, identity);
+  world.nextId++;
+  world.fighters.push(fighter);
+  spawn(world, fighter);
+  return fighter;
+}
+
+export function createFighter(world: World, identity: Identity): Fighter {
+  return {
+    ...identity,
+    brain: identity.human ? null : newBrain(),
     controls: { moveX: 0, moveY: 0, aim: 0, fire: false, reload: false },
     x: 0,
     y: 0,
@@ -179,14 +211,10 @@ function addFighter(world: World, team: number, look: number, human = false): Fi
     light: world.config.time === 'night',
     sinceShot: 99,
     sinceHurt: 99,
-    // Słabsi przeciwnicy zadają też mniejsze obrażenia, żeby gracz miał czas zareagować.
-    damage: human ? BULLET_DAMAGE : { easy: 7, normal: 11, hard: 16 }[world.config.difficulty],
+    damage: identity.human ? BULLET_DAMAGE : BOT_DAMAGE[world.config.difficulty],
     kills: 0,
     deaths: 0,
   };
-  world.fighters.push(fighter);
-  spawn(world, fighter);
-  return fighter;
 }
 
 function spawn(world: World, fighter: Fighter): void {
@@ -268,7 +296,7 @@ export function update(world: World, dt: number): void {
       continue;
     }
     if (fighter.brain) think(world, fighter, fighter.brain, dt);
-    move(fighter, dt);
+    moveFighter(fighter, dt);
     useGun(world, fighter, dt);
   }
   separate(world);
@@ -287,7 +315,7 @@ function finish(world: World): void {
   world.events.push({ type: 'over' });
 }
 
-function move(fighter: Fighter, dt: number): void {
+export function moveFighter(fighter: Fighter, dt: number): void {
   const { controls } = fighter;
   const push = Math.hypot(controls.moveX, controls.moveY);
   const scale = push > 1 ? 1 / push : 1;
@@ -326,7 +354,7 @@ function useGun(world: World, fighter: Fighter, dt: number): void {
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
   world.bullets.push({ x: fighter.x, y: fighter.y, dx, dy, owner: fighter, left: LASER_REACH });
-  world.events.push({ type: 'shot', by: fighter, x: fighter.x + dx * MUZZLE, y: fighter.y + dy * MUZZLE });
+  world.events.push({ type: 'shot', by: fighter, x: fighter.x + dx * MUZZLE, y: fighter.y + dy * MUZZLE, dx, dy });
 }
 
 /** Postacie nie wchodzą na siebie ani w ściany. */
@@ -345,15 +373,24 @@ function separate(world: World): void {
       b.y += (dy / distance) * (overlap / 2);
     }
   });
-  for (const fighter of alive) {
-    pushOut(world.map, fighter, FIGHTER_RADIUS);
-    pushOut(world.map, fighter, FIGHTER_RADIUS);
-    if (world.map.solid[cellAt(world.map, fighter.x, fighter.y)]) Object.assign(fighter, fighter.safe);
-    else fighter.safe = { x: fighter.x, y: fighter.y };
-  }
+  for (const fighter of alive) settle(world, fighter);
+}
+
+/** Wyprowadza postać ze ściany. */
+export function settle(world: World, fighter: Fighter): void {
+  pushOut(world.map, fighter, FIGHTER_RADIUS);
+  pushOut(world.map, fighter, FIGHTER_RADIUS);
+  if (world.map.solid[cellAt(world.map, fighter.x, fighter.y)]) Object.assign(fighter, fighter.safe);
+  else fighter.safe = { x: fighter.x, y: fighter.y };
 }
 
 function moveBullets(world: World, dt: number): void {
+  for (const { bullet, target } of flyBullets(world, dt)) hit(world, bullet, target);
+}
+
+/** Przesuwa pociski i zwraca te, które kogoś trafiły. */
+export function flyBullets(world: World, dt: number): { bullet: Bullet; target: Fighter }[] {
+  const hits: { bullet: Bullet; target: Fighter }[] = [];
   world.bullets = world.bullets.filter((bullet) => {
     const step = Math.min(BULLET_SPEED * dt, bullet.left);
     const wall = raycast(world.map, bullet.x, bullet.y, bullet.dx, bullet.dy, step);
@@ -372,7 +409,7 @@ function moveBullets(world: World, dt: number): void {
     bullet.y += bullet.dy * reach;
     bullet.left -= step;
     if (target) {
-      hit(world, bullet, target);
+      hits.push({ bullet, target });
       return false;
     }
     if (wall < step) {
@@ -381,12 +418,14 @@ function moveBullets(world: World, dt: number): void {
     }
     return bullet.left > 0;
   });
+  return hits;
 }
 
 function hit(world: World, bullet: Bullet, target: Fighter): void {
   const by = bullet.owner;
   world.events.push({ type: 'hit', target, by, x: bullet.x, y: bullet.y });
-  if (target.shield > 0) return;
+  // Dwa pociski mogą trafić w tej samej chwili, a liczy się tylko pierwszy, który wystarczył.
+  if (target.shield > 0 || !target.alive) return;
   target.hp -= by.damage;
   target.sinceHurt = 0;
   if (target.brain) {
@@ -403,7 +442,7 @@ function hit(world: World, bullet: Bullet, target: Fighter): void {
   world.events.push({ type: 'out', target, by });
   if (world.config.mode === 'survival' && target.human) {
     world.lives--;
-    if (world.lives === 0) finish(world);
+    if (world.lives <= 0 && !world.over) finish(world);
   }
 }
 
@@ -429,9 +468,10 @@ function updateWaves(world: World, dt: number): void {
   if (world.nextWaveIn > 0) return;
   world.wave++;
   world.nextWaveIn = 4;
-  const count = Math.min(12, world.config.opponents + world.wave - 1);
+  const humans = world.fighters.length;
+  const count = Math.min(14, Math.max(1, world.config.opponents) + world.wave - 1 + (humans - 1));
   for (let i = 0; i < count; i++) {
-    const fighter = addFighter(world, 1, 1 + ((world.wave - 1) % 5));
+    const fighter = addBot(world, 1, 1 + ((world.wave - 1) % 5));
     fighter.hp = Math.min(MAX_HP, 45 + world.wave * 5);
   }
   world.events.push({ type: 'wave', number: world.wave });

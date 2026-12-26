@@ -1,6 +1,6 @@
 # Alus Shooting
 
-Strzelanka z widokiem z góry: latarka, czerwony laser, dzień i noc, pięć map i trzy tryby (Deathmatch, Drużynowy, Przetrwanie). Przeciwnikami sterują boty.
+Strzelanka z widokiem z góry: latarka, czerwony laser, dzień i noc, pięć map i trzy tryby (Deathmatch, Drużynowy, Przetrwanie). Przeciwnikami sterują boty, a na kilku telefonach można grać razem.
 
 - **Strona projektu:** https://davit-futures.github.io/AlusShooting/
 - **Aplikacja na Androida:** [najnowszy plik APK](https://github.com/DavIT-Futures/AlusShooting/releases/latest/download/AlusShooting.apk)
@@ -24,6 +24,8 @@ npm run dev
 - `src/game/geometry.ts`: promienie, kształt światła i szukanie drogi.
 - `src/view/`: rysowanie map, postaci, światła i lasera.
 - `src/input.ts`: gałki dotykowe, klawiatura i mysz.
+- `src/net/room.ts`: łączenie telefonów kodem gry ([PeerJS](https://peerjs.com), WebRTC). Po zmianie wiadomości zwiększ `PROTOCOL`.
+- `src/net/mirror.ts`: stan gry wysyłany z pierwszego telefonu i jego kopia na pozostałych.
 - `src/menu.ts` i `src/hud.ts`: ekrany menu i napisy w czasie gry.
 - `src/language.ts`: języki. Każdy napis podaj w obu: `t({ pl: 'Graj', en: 'Play' })`.
 - `site/`: strona projektu.

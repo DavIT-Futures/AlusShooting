@@ -73,7 +73,7 @@ section.wide > p { max-width: 42rem; }
 h2 { margin: 0 0 1rem; font-size: 2rem; color: #eef1fb; }
 h3 { margin: 0 0 0.5rem; font-size: 1.4rem; color: #ffd98a; }
 main p { margin: 0; }
-main .note { margin-top: 1rem; }
+main .note { max-width: 42rem; margin-top: 1rem; }
 
 img { max-width: 100%; }
 .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }

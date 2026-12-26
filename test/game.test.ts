@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canSee, cellCenter, findPath, lightShape, raycast } from '../src/game/geometry.ts';
 import { MAPS, TILE } from '../src/game/maps.ts';
-import { createWorld, laserOf, update, type Config, type World } from '../src/game/world.ts';
+import { applyRemote, flatten, Mirror, takeSnapshot } from '../src/net/mirror.ts';
+import { addHuman, createWorld, handToBot, laserOf, update, type Config, type World } from '../src/game/world.ts';
 
 const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5 };
 
@@ -26,7 +27,7 @@ for (const map of MAPS) {
   for (const mode of ['deathmatch', 'team'] as const) {
     for (const time of ['day', 'night'] as const) {
       test(`${map.id}, ${mode}, ${time}: boty walczą i nie wychodzą ze ścian`, () => {
-        const world = createWorld({ ...base, map: map.id, mode, time }, false);
+        const world = createWorld({ ...base, map: map.id, mode, time }, []);
         run(world, 90, () => {
           for (const f of world.fighters) {
             const cell = Math.floor(f.y / TILE) * map.columns + Math.floor(f.x / TILE);
@@ -96,4 +97,49 @@ test('przetrwanie: fale nadchodzą, a po trzech upadkach jest koniec', () => {
   run(world, 240);
   assert.equal(world.over, true);
   assert.equal(world.lives, 0);
+});
+
+test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
+  const config: Config = { ...base, time: 'night', opponents: 3 };
+  const host = createWorld(config, ['Tata', 'Aluś']);
+  const remote = host.fighters[1]!;
+  const mirror = new Mirror(createWorld(config, []), remote.id);
+  let shots = 0;
+  for (let i = 0; i < 60 * 30; i++) {
+    if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: Math.sin(i / 50), moveY: 0, aim: i / 60, fire: true });
+    const own = mirror.world.player?.controls;
+    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true });
+    update(host, 1 / 60);
+    // Tak jak na łączu: wiadomość to tekst, a stan idzie co drugą klatkę.
+    if (i % 2 === 0) mirror.receive(JSON.parse(JSON.stringify(takeSnapshot(host, flatten(host.events)))));
+    if (i % 2 === 0) host.events.length = 0;
+    mirror.update(1 / 60);
+    shots += mirror.world.events.filter((event) => event.type === 'shot').length;
+    mirror.world.events.length = 0;
+  }
+  assert.equal(mirror.world.fighters.length, 5);
+  assert.equal(mirror.world.player?.name, 'Aluś');
+  assert.ok(shots > 50, `${shots} strzałów`);
+  mirror.world.fighters.forEach((copy, i) => {
+    const original = host.fighters[i]!;
+    assert.equal(copy.kills, original.kills);
+    if (copy.alive && original.alive) assert.ok(Math.hypot(copy.x - original.x, copy.y - original.y) < 60);
+  });
+});
+
+test('razem: dołączenie w trakcie i wyjście z gry', () => {
+  const world = createWorld({ ...base, mode: 'team', opponents: 0 }, ['Tata', 'Aluś']);
+  assert.deepEqual(world.fighters.map((f) => f.team), [0, 0, 1, 1]);
+  const late = addHuman(world, 'Ola');
+  assert.equal(late.team, 0);
+  handToBot(world, late);
+  run(world, 5);
+  assert.ok(late.brain);
+});
+
+test('zepsute wiadomości nie psują gry', () => {
+  const world = createWorld(base, ['Tata', 'Aluś']);
+  applyRemote(world.fighters[1]!, { x: NaN, y: 1e9, aim: 'x', fire: 1, reload: null, light: {} } as any);
+  run(world, 1);
+  assert.ok(world.fighters.every((f) => Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.aim)));
 });

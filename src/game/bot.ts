@@ -204,8 +204,13 @@ function chooseGoal(world: World, bot: Fighter, brain: Brain, here: number): num
     if (cell !== here) return cell;
     brain.alertFor = 0;
   }
-  // W Przetrwaniu fala zawsze idzie na gracza.
-  if (world.config.mode === 'survival' && world.player?.alive) return cellAt(map, world.player.x, world.player.y);
+  // W Przetrwaniu fala zawsze idzie na najbliższego gracza.
+  if (world.config.mode === 'survival') {
+    const prey = world.fighters
+      .filter((other) => other.human && other.alive)
+      .sort((a, b) => Math.hypot(a.x - bot.x, a.y - bot.y) - Math.hypot(b.x - bot.x, b.y - bot.y))[0];
+    if (prey) return cellAt(map, prey.x, prey.y);
+  }
   if (brain.goal >= 0 && brain.goal !== here && brain.path.length > 0) return brain.goal;
   // Co drugi raz idzie tam, gdzie ktoś jest, żeby gra nie stała w miejscu.
   const enemies = world.fighters.filter((other) => other.alive && areEnemies(bot, other));

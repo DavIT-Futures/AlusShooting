@@ -58,7 +58,7 @@ export class Hud {
     if (event.type === 'wave') this.say(t({ pl: `Fala ${event.number}`, en: `Wave ${event.number}` }));
     if (event.type !== 'out') return;
     const item = document.createElement('li');
-    item.append(nameTag(event.by), ' ▸ ', nameTag(event.target));
+    item.append(nameTag(event.by, player), ' ▸ ', nameTag(event.target, player));
     if (event.by === player || event.target === player) item.className = 'mine';
     this.feed.append(item);
     while (this.feed.childElementCount > FEED_SIZE) this.feed.firstElementChild!.remove();
@@ -78,13 +78,13 @@ export class Hud {
   }
 }
 
-export function nameOf(fighter: Fighter): string {
-  return fighter.human ? t({ pl: 'Ty', en: 'You' }) : fighter.name;
+export function nameOf(fighter: Fighter, player: Fighter): string {
+  return fighter === player ? t({ pl: 'Ty', en: 'You' }) : fighter.name;
 }
 
-function nameTag(fighter: Fighter): HTMLElement {
+function nameTag(fighter: Fighter, player: Fighter): HTMLElement {
   const tag = document.createElement('span');
-  tag.textContent = nameOf(fighter);
+  tag.textContent = nameOf(fighter, player);
   tag.style.color = LOOKS[fighter.look % LOOKS.length]!.shirt;
   return tag;
 }

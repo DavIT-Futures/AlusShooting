@@ -7,6 +7,8 @@ export type FireMode = 'edge' | 'auto';
 
 export interface Settings {
   language: 'pl' | 'en';
+  /** Imię widoczne dla innych w grze razem. */
+  name: string;
   sound: boolean;
   fire: FireMode;
   map: string;
@@ -22,6 +24,7 @@ const KEY = 'alusshooting.settings';
 
 const defaults: Settings = {
   language: globalThis.navigator?.language?.startsWith('pl') === false ? 'en' : 'pl',
+  name: '',
   sound: true,
   fire: 'edge',
   map: 'house',

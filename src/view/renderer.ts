@@ -279,6 +279,16 @@ export class Renderer {
 
   private drawHealth(world: World, fighter: Fighter, viewer: Fighter | null): void {
     if (fighter === viewer || !viewer) return;
+    if (fighter.human) {
+      const { ctx } = this;
+      ctx.font = '700 15px Rubik, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(8, 10, 24, 0.8)';
+      ctx.strokeText(fighter.name, fighter.x, fighter.y - 53);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(fighter.name, fighter.x, fighter.y - 53);
+    }
     const friend = fighter.team === viewer.team;
     if (fighter.hp >= MAX_HP && !friend && world.config.mode !== 'deathmatch') return;
     const { ctx } = this;

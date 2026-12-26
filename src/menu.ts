@@ -4,6 +4,7 @@ import type { Fighter, World } from './game/world.ts';
 import { nameOf } from './hud.ts';
 import { t, type Words } from './language.ts';
 import { PROJECT_URL } from './links.ts';
+import { cleanName, RoomFailure, type HostRoom } from './net/room.ts';
 import { change, settings, type Difficulty, type FireMode, type ModeId, type TimeOfDay } from './settings.ts';
 import { sound } from './sound.ts';
 import type { Update } from './updates.ts';
@@ -14,9 +15,12 @@ export interface MenuActions {
   play(): void;
   resume(): void;
   quit(): void;
+  hostGame(name: string): Promise<void>;
+  joinGame(code: string, name: string): Promise<void>;
+  leave(): void;
 }
 
-type Screen = 'none' | 'title' | 'setup' | 'options' | 'pause' | 'results';
+type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'pause' | 'results';
 
 const MODES: { id: ModeId; name: Words; about: Words }[] = [
   { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego, do 15 trafionych', en: 'Everyone for themselves, first to 15' } },
@@ -58,6 +62,7 @@ export class Menu {
     const side = element('div', 'side');
     side.append(
       button(t({ pl: 'Graj', en: 'Play' }), () => this.setup(), 'primary big'),
+      button(t({ pl: 'Graj razem', en: 'Play together' }), () => this.together()),
       button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.title())),
       link(t({ pl: 'Strona projektu', en: 'Project page' }), PROJECT_URL),
     );
@@ -70,8 +75,60 @@ export class Menu {
     this.show('title', name, side);
   }
 
-  setup(): void {
+  /** Gra na kilku telefonach: jeden zakłada grę, a reszta wpisuje jego kod. */
+  together(problem = ''): void {
     this.back = () => this.title();
+    const name = input(t({ pl: 'Twoje imię', en: 'Your name' }), settings.name);
+    name.maxLength = 12;
+    const code = input(t({ pl: 'Kod gry', en: 'Game code' }), '');
+    code.inputMode = 'numeric';
+    code.maxLength = 5;
+    const status = element('p', 'about');
+    status.setAttribute('role', 'status');
+    status.textContent = problem;
+
+    const connect = async (work: (name: string) => Promise<void>) => {
+      change({ name: cleanName(name.value) });
+      const buttons = [...this.root.querySelectorAll('button')];
+      for (const one of buttons) one.disabled = true;
+      status.textContent = t({ pl: 'Łączę…', en: 'Connecting…' });
+      try {
+        await work(settings.name || t({ pl: 'Gracz', en: 'Player' }));
+      } catch (error) {
+        for (const one of buttons) one.disabled = false;
+        status.textContent = explain(error);
+      }
+    };
+    const host = element('div', 'half');
+    const hostText = element('p', 'about');
+    hostText.textContent = t({ pl: 'Dostaniesz kod dla drugiego telefonu i wybierzesz mapę.', en: 'You get a code for the other phone and choose the map.' });
+    host.append(heading(t({ pl: 'Załóż grę', en: 'Start a game' })), hostText, button(t({ pl: 'Załóż grę', en: 'Start a game' }), () => void connect((me) => this.actions.hostGame(me)), 'primary'));
+    const join = element('div', 'half');
+    join.append(
+      heading(t({ pl: 'Dołącz', en: 'Join' })),
+      field(t({ pl: 'Kod z drugiego telefonu', en: 'Code from the other phone' }), code),
+      button(t({ pl: 'Dołącz', en: 'Join' }), () => {
+        if (/^\d{5}$/.test(code.value.trim())) void connect((me) => this.actions.joinGame(code.value.trim(), me));
+        else status.textContent = t({ pl: 'Kod ma pięć cyfr.', en: 'The code has five digits.' });
+      }, 'primary'),
+    );
+    const halves = element('div', 'halves');
+    halves.append(host, join);
+    this.show('together', header(t({ pl: 'Graj razem', en: 'Play together' }), () => this.back()), field(t({ pl: 'Twoje imię', en: 'Your name' }), name), halves, status);
+  }
+
+  /** Drugi telefon czeka, aż pierwszy wybierze mapę. */
+  waiting(names: string[]): void {
+    this.back = () => this.actions.leave();
+    const box = element('div', 'box');
+    const text = element('p', 'about');
+    text.textContent = t({ pl: 'Mapę i tryb wybiera telefon, który założył grę. Zaraz zaczynamy.', en: 'The phone that started the game picks the map and mode. Almost there.' });
+    box.append(heading(t({ pl: 'Połączono!', en: 'Connected!' })), playerList(names), text, button(t({ pl: 'Wyjdź', en: 'Leave' }), () => this.actions.leave()));
+    this.show('waiting', box);
+  }
+
+  setup(room: HostRoom | null = null): void {
+    this.back = () => (room ? this.actions.leave() : this.title());
     const maps = element('div', 'maps');
     maps.setAttribute('role', 'radiogroup');
     maps.ariaLabel = t({ pl: 'Mapa', en: 'Map' });
@@ -97,6 +154,8 @@ export class Menu {
     const describe = () => {
       const best = settings.bestWave[settings.map];
       about.textContent = t(MODES.find((mode) => mode.id === settings.mode)!.about);
+      if (room && settings.mode !== 'deathmatch') about.textContent += `. ${t({ pl: 'Gracie w jednej drużynie', en: 'You play on the same team' })}`;
+      if (room && settings.mode === 'deathmatch') about.textContent += `. ${t({ pl: 'Gracie przeciwko sobie, a 0 wrogów to pojedynek', en: 'You play against each other, and 0 enemies is a duel' })}`;
       if (settings.mode === 'survival' && best) about.textContent += `. ${t({ pl: 'Rekord: fala', en: 'Best: wave' })} ${best}`;
     };
     maps.addEventListener('click', describe);
@@ -122,13 +181,13 @@ export class Menu {
         settings.difficulty,
         (difficulty) => change({ difficulty }),
       ),
-      choice<number>(t({ pl: 'Wrogowie', en: 'Enemies' }), [[2, '2'], [3, '3'], [5, '5'], [7, '7']], settings.opponents, (opponents) => change({ opponents })),
+      choice<number>(t({ pl: 'Wrogowie', en: 'Enemies' }), [...(room ? [[0, '0'] as [number, string]] : []), [2, '2'], [3, '3'], [5, '5'], [7, '7']], room ? settings.opponents : Math.max(2, settings.opponents), (opponents) => change({ opponents })),
     );
     mark();
     describe();
     this.show(
       'setup',
-      header(t({ pl: 'Wybierz mapę', en: 'Choose a map' }), () => this.back(), button(t({ pl: 'Start', en: 'Start' }), () => this.actions.play(), 'primary')),
+      header(room ? '' : t({ pl: 'Wybierz mapę', en: 'Choose a map' }), () => this.back(), ...(room ? [roomInfo(room)] : []), button(t({ pl: 'Start', en: 'Start' }), () => this.actions.play(), 'primary')),
       maps,
       choices,
       about,
@@ -163,19 +222,19 @@ export class Menu {
     this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
   }
 
-  pause(): void {
+  pause(together = false): void {
     this.back = () => this.actions.resume();
     const box = element('div', 'box');
     box.append(
-      heading(t({ pl: 'Pauza', en: 'Paused' })),
+      heading(together ? t({ pl: 'Gra trwa dalej', en: 'The game goes on' }) : t({ pl: 'Pauza', en: 'Paused' })),
       button(t({ pl: 'Graj dalej', en: 'Resume' }), () => this.actions.resume(), 'primary'),
-      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause())),
+      button(t({ pl: 'Opcje', en: 'Options' }), () => this.options(() => this.pause(together))),
       button(t({ pl: 'Zakończ grę', en: 'Quit game' }), () => this.actions.quit()),
     );
     this.show('pause', box);
   }
 
-  results(world: World, player: Fighter): void {
+  results(world: World, player: Fighter, waits = false): void {
     this.back = () => this.actions.quit();
     const { title, won } = verdict(world, player);
     if (won) sound.win();
@@ -188,14 +247,22 @@ export class Menu {
       summary.textContent = `${t({ pl: 'Trafieni wrogowie', en: 'Enemies hit' })}: ${player.kills}. ${t({ pl: 'Rekord: fala', en: 'Best: wave' })} ${settings.bestWave[world.map.id] ?? world.wave}`;
       box.append(summary);
     }
+    if (waits) {
+      const text = element('p', 'about');
+      text.textContent = t({ pl: 'Następną grę zaczyna telefon, który ją założył.', en: 'The phone that started the game begins the next one.' });
+      box.append(text, button(t({ pl: 'Wyjdź', en: 'Leave' }), () => this.actions.leave()));
+      this.show('results', box);
+      return;
+    }
     const row = element('div', 'row');
     row.append(
       button(t({ pl: 'Jeszcze raz', en: 'Play again' }), () => this.actions.play(), 'primary'),
       button(t({ pl: 'Zmień mapę', en: 'Change map' }), () => {
         this.actions.quit();
-        this.setup();
+        // Grający razem wracają do wyboru mapy już w quit().
+        if (this.screen === 'title') this.setup();
       }),
-      button(t({ pl: 'Menu', en: 'Menu' }), () => this.actions.quit()),
+      button(t({ pl: 'Menu', en: 'Menu' }), () => this.actions.leave()),
     );
     box.append(row);
     this.show('results', box);
@@ -228,11 +295,18 @@ function verdict(world: World, player: Fighter): { title: string; won: boolean }
 function table(world: World, player: Fighter): HTMLElement {
   const list = [...world.fighters].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
   const wrap = element('div', 'table');
-  const rows = list.map(
-    (fighter) =>
-      `<tr${fighter === player ? ' class="mine"' : ''}><td><i style="background:${LOOKS[fighter.look % LOOKS.length]!.shirt}"></i>${nameOf(fighter)}</td><td>${fighter.kills}</td><td>${fighter.deaths}</td></tr>`,
-  );
-  wrap.innerHTML = `<table><thead><tr><th></th><th>${t({ pl: 'Trafieni', en: 'Hits' })}</th><th>${t({ pl: 'Upadki', en: 'Falls' })}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  wrap.innerHTML = `<table><thead><tr><th></th><th>${t({ pl: 'Trafieni', en: 'Hits' })}</th><th>${t({ pl: 'Upadki', en: 'Falls' })}</th></tr></thead><tbody></tbody></table>`;
+  const body = wrap.querySelector('tbody')!;
+  for (const fighter of list) {
+    const row = body.insertRow();
+    if (fighter === player) row.className = 'mine';
+    const dot = element('i', '');
+    dot.style.background = LOOKS[fighter.look % LOOKS.length]!.shirt;
+    // Imię mogło przyjść z innego telefonu, więc wstawiam je jako zwykły tekst.
+    row.insertCell().append(dot, nameOf(fighter, player));
+    row.insertCell().textContent = String(fighter.kills);
+    row.insertCell().textContent = String(fighter.deaths);
+  }
   return wrap;
 }
 
@@ -243,6 +317,51 @@ function preview(id: string): HTMLCanvasElement {
     previews.set(id, canvas);
   }
   return canvas;
+}
+
+function explain(error: unknown): string {
+  const reason = error instanceof RoomFailure ? error.reason : 'offline';
+  if (reason === 'not-found') {
+    return t({ pl: 'Nie ma gry z tym kodem. Sprawdź cyfry i to, czy oba telefony mają najnowszą wersję gry.', en: 'No game has this code. Check the digits and that both phones have the newest version.' });
+  }
+  if (reason === 'full') return t({ pl: 'W tej grze nie ma już miejsca.', en: 'This game is full.' });
+  return t({ pl: 'Nie udało się połączyć. Sprawdź internet, a najlepiej włącz na obu telefonach to samo Wi-Fi.', en: 'Could not connect. Check the internet, and preferably put both phones on the same Wi-Fi.' });
+}
+
+function playerList(names: string[]): HTMLElement {
+  const list = element('ul', 'players');
+  for (const name of names) {
+    const item = element('li', '');
+    item.textContent = name;
+    list.append(item);
+  }
+  return list;
+}
+
+function roomInfo(room: HostRoom): HTMLElement {
+  const info = element('div', 'room');
+  const code = element('b', '');
+  code.textContent = room.code;
+  const label = element('span', '');
+  label.textContent = t({ pl: 'Kod gry', en: 'Game code' });
+  info.append(label, code, playerList(room.names));
+  return info;
+}
+
+function input(label: string, value: string): HTMLInputElement {
+  const result = document.createElement('input');
+  result.value = value;
+  result.autocomplete = 'off';
+  result.ariaLabel = label;
+  return result;
+}
+
+function field(label: string, control: HTMLInputElement): HTMLElement {
+  const result = element('label', 'field');
+  const text = element('span', 'label');
+  text.textContent = label;
+  result.append(text, control);
+  return result;
 }
 
 function element(tag: string, className: string): HTMLElement {
