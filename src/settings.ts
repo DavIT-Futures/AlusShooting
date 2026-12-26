@@ -2,8 +2,15 @@
 export type TimeOfDay = 'day' | 'night';
 export type ModeId = 'deathmatch' | 'team' | 'survival';
 export type Difficulty = 'easy' | 'normal' | 'hard';
-/** `edge`: strzela, gdy czerwona gałka jest wychylona do końca. `auto`: strzela sam, gdy laser trafi we wroga. */
-export type FireMode = 'edge' | 'auto';
+/**
+ * `edge`: strzela, gdy czerwona gałka jest mocno wychylona. `button`: jedno naciśnięcie przycisku to jeden strzał.
+ * `auto`: strzela sam, gdy laser trafi we wroga.
+ */
+export type FireMode = 'edge' | 'button' | 'auto';
+/** Widok prosto z góry albo z ukosa, w którym ściany i ludziki mają wysokość. */
+export type ViewMode = 'iso' | 'top';
+/** Plamy po trafionych: czerwone, w kolorze ubrania jak farba albo żadne. */
+export type Stains = 'red' | 'paint' | 'off';
 
 export interface Settings {
   language: 'pl' | 'en';
@@ -11,6 +18,8 @@ export interface Settings {
   name: string;
   sound: boolean;
   fire: FireMode;
+  view: ViewMode;
+  stains: Stains;
   map: string;
   time: TimeOfDay;
   mode: ModeId;
@@ -27,6 +36,8 @@ const defaults: Settings = {
   name: '',
   sound: true,
   fire: 'edge',
+  view: 'iso',
+  stains: 'red',
   map: 'house',
   time: 'night',
   mode: 'deathmatch',

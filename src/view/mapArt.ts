@@ -4,7 +4,7 @@ import { TILE, type Floor, type GameMap } from '../game/maps.ts';
 type Ctx = CanvasRenderingContext2D;
 
 /** Losowe, ale zawsze takie same liczby dla danego pola, żeby mapa nie zmieniała się między grami. */
-function randomFor(seed: number): () => number {
+export function randomFor(seed: number): () => number {
   let state = (seed * 2654435761 + 12345) >>> 0;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -35,8 +35,8 @@ const FLOOR_COLORS: Record<Floor, string> = {
   sand: '#d3b278',
 };
 
-/** Rysuje całą nieruchomą mapę raz, na osobnym płótnie. */
-export function drawMap(map: GameMap, scale: number): HTMLCanvasElement {
+/** Rysuje całą nieruchomą mapę raz, na osobnym płótnie. `flat` to sama podłoga z cieniami, bez ścian i przedmiotów. */
+export function drawMap(map: GameMap, scale: number, flat = false): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(map.width * scale);
   canvas.height = Math.ceil(map.height * scale);
@@ -53,6 +53,7 @@ export function drawMap(map: GameMap, scale: number): HTMLCanvasElement {
   });
   drawShadows(ctx, map);
   for (const lamp of map.lamps) drawLamp(ctx, lamp.x, lamp.y);
+  if (flat) return canvas;
   each((x, y, cell, random) => {
     const block = map.block[cell];
     if (block === 'crate') drawCrate(ctx, x, y);

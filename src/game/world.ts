@@ -1,6 +1,6 @@
 import type { Difficulty, ModeId, TimeOfDay } from '../settings.ts';
 import { newBrain, think, type Brain } from './bot.ts';
-import { canSee, cellAt, cellCenter, pushOut, raycast, rayCircle, wrapAngle } from './geometry.ts';
+import { canSee, cellAt, cellCenter, distanceToSegment, pushOut, raycast, rayCircle, wrapAngle } from './geometry.ts';
 import { mapById, TILE, type GameMap, type Point } from './maps.ts';
 
 export const FIGHTER_RADIUS = 20;
@@ -16,7 +16,14 @@ const BULLET_SPEED = 1500;
 const BULLET_DAMAGE = 18;
 /** Słabsi przeciwnicy zadają też mniejsze obrażenia, żeby gracz miał czas zareagować. */
 const BOT_DAMAGE = { easy: 7, normal: 11, hard: 16 };
-const FIRE_EVERY = 0.14;
+const FIRE_EVERY = 0.13;
+/** Pocisk, który przejdzie tak blisko środka ludzika, trafia w głowę. */
+const HEAD_RADIUS = 6;
+/** Pojedyncze strzały są celne, a długa seria coraz bardziej rozrzuca. */
+const LEAST_SPREAD = 0.008;
+const HEAT_SPREAD = 0.085;
+const HEAT_PER_SHOT = 0.2;
+const COOLING = 2;
 const RELOAD_TIME = 1.4;
 const MUZZLE = 40;
 const LASER_REACH = 1500;
@@ -26,6 +33,40 @@ const MEDKIT_HEAL = 50;
 const MEDKIT_RETURN = 15;
 const REST_BEFORE_HEALING = 6;
 const HEALING_PER_SECOND = 8;
+
+export const GRENADES = ['frag', 'smoke', 'flash'] as const;
+export type GrenadeKind = (typeof GRENADES)[number];
+export const GRENADES_PER_LIFE = 2;
+export const MOST_REACH = 430;
+export const BLAST_REACH = 170;
+const BLAST_DAMAGE = 115;
+const FLASH_REACH = 430;
+export const SMOKE_REACH = 130;
+export const SMOKE_TIME = 9;
+const FUSE = { frag: 1.4, smoke: 0.95, flash: 1.05 };
+const GRAVITY = 900;
+
+export interface Grenade extends Point {
+  id: number;
+  kind: GrenadeKind;
+  /** Wysokość nad ziemią. */
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number;
+  owner: Fighter | null;
+}
+
+export interface Smoke extends Point {
+  left: number;
+}
+
+export interface Toss {
+  kind: GrenadeKind;
+  aim: number;
+  reach: number;
+}
 
 export interface Config {
   map: string;
@@ -41,6 +82,9 @@ export interface Controls {
   moveY: number;
   aim: number;
   fire: boolean;
+  /** Czekające pojedyncze strzały, po jednym za każde naciśnięcie przycisku. */
+  pulls: number;
+  toss: Toss | null;
   reload: boolean;
 }
 
@@ -68,6 +112,15 @@ export interface Fighter extends Point {
   reloading: number;
   cooldown: number;
   light: boolean;
+  /** Rozgrzanie broni od 0 do 1. */
+  heat: number;
+  /** Ile sekund jeszcze nic nie widzi po granacie oślepiającym. */
+  blind: number;
+  /** Ile zostało granatów, w kolejności z `GRENADES`. */
+  grenades: number[];
+  /** Ile strzałów i rzutów zgłosił już drugi telefon. -1, dopóki nic nie przysłał. */
+  remotePulls: number;
+  remoteTosses: number;
   /** Czas od ostatniego strzału i od ostatniego trafienia. */
   sinceShot: number;
   sinceHurt: number;
@@ -91,8 +144,11 @@ export type WorldEvent =
   | { type: 'shot'; by: Fighter; x: number; y: number; dx: number; dy: number }
   | { type: 'reload'; by: Fighter }
   | { type: 'wall'; x: number; y: number; dx: number; dy: number }
-  | { type: 'hit'; target: Fighter; by: Fighter; x: number; y: number }
-  | { type: 'out'; target: Fighter; by: Fighter }
+  | { type: 'hit'; target: Fighter; by: Fighter; x: number; y: number; head: number }
+  | { type: 'out'; target: Fighter; by: Fighter; head: number }
+  | { type: 'toss'; by: Fighter }
+  /** `kind` to numer z `GRENADES`. */
+  | { type: 'blast'; kind: number; x: number; y: number }
   | { type: 'spawn'; who: Fighter }
   | { type: 'heal'; who: Fighter }
   | { type: 'wave'; number: number }
@@ -112,6 +168,8 @@ export interface World {
   nextId: number;
   bullets: Bullet[];
   medkits: Medkit[];
+  grenades: Grenade[];
+  smokes: Smoke[];
   events: WorldEvent[];
   clock: number;
   /** Sekundy do końca. W Przetrwaniu nie ma limitu. */
@@ -137,6 +195,8 @@ export function createWorld(config: Config, humans: string[] = ['']): World {
     nextId: 0,
     bullets: [],
     medkits: map.medkits.map((point) => ({ ...point, returnIn: 0 })),
+    grenades: [],
+    smokes: [],
     events: [],
     clock: 0,
     timeLeft: config.mode === 'team' ? 300 : config.mode === 'deathmatch' ? 240 : Infinity,
@@ -198,7 +258,7 @@ export function createFighter(world: World, identity: Identity): Fighter {
   return {
     ...identity,
     brain: identity.human ? null : newBrain(),
-    controls: { moveX: 0, moveY: 0, aim: 0, fire: false, reload: false },
+    controls: { moveX: 0, moveY: 0, aim: 0, fire: false, pulls: 0, toss: null, reload: false },
     x: 0,
     y: 0,
     aim: 0,
@@ -213,6 +273,11 @@ export function createFighter(world: World, identity: Identity): Fighter {
     reloading: 0,
     cooldown: 0,
     light: world.config.time === 'night',
+    heat: 0,
+    blind: 0,
+    grenades: GRENADES.map(() => GRENADES_PER_LIFE),
+    remotePulls: -1,
+    remoteTosses: -1,
     sinceShot: 99,
     sinceHurt: 99,
     damage: identity.human ? BULLET_DAMAGE : BOT_DAMAGE[world.config.difficulty],
@@ -248,7 +313,9 @@ function spawn(world: World, fighter: Fighter): void {
   const { x, y } = cellCenter(map, best);
   fighter.safe = { x, y };
   const aim = Math.atan2(map.height / 2 - y, map.width / 2 - x);
-  Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: MAGAZINE, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99 });
+  Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: MAGAZINE, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99, heat: 0, blind: 0 });
+  fighter.grenades = GRENADES.map(() => GRENADES_PER_LIFE);
+  Object.assign(fighter.controls, { fire: false, pulls: 0, toss: null });
   fighter.shield = fighter.human || config.mode !== 'survival' ? SHIELD_TIME : 0;
   fighter.controls.aim = aim;
   if (fighter.brain) fighter.brain = newBrain();
@@ -278,7 +345,8 @@ export function laserOf(world: World, fighter: Fighter): Laser {
 
 /** Czy `viewer` widzi teraz tę postać. W nocy musi ją jeszcze coś oświetlać. */
 export function isVisible(world: World, viewer: Fighter, other: Fighter): boolean {
-  if (!canSee(world.map, viewer, other)) return false;
+  if (viewer.brain && viewer.blind > 0) return false;
+  if (!canSee(world.map, viewer, other) || isSmoky(world, viewer, other)) return false;
   if (world.config.time === 'day') return true;
   const dx = other.x - viewer.x;
   const dy = other.y - viewer.y;
@@ -286,6 +354,17 @@ export function isVisible(world: World, viewer: Fighter, other: Fighter): boolea
   if (distance < GLOW_REACH || other.light || other.sinceShot < 0.25) return true;
   if (viewer.light && distance < FLASHLIGHT_REACH * 0.9 && Math.abs(wrapAngle(Math.atan2(dy, dx) - viewer.aim)) < FLASHLIGHT_HALF) return true;
   return world.map.lamps.some((lamp) => Math.hypot(lamp.x - other.x, lamp.y - other.y) < LAMP_REACH * 0.8 && canSee(world.map, lamp, other));
+}
+
+export function smokeRadius(smoke: Smoke): number {
+  const age = SMOKE_TIME - smoke.left;
+  return SMOKE_REACH * Math.min(1, 0.25 + age * 1.1) * Math.min(1, smoke.left);
+}
+
+/** Czy między postaciami jest dym. Z bardzo bliska i tak się widzą. */
+function isSmoky(world: World, a: Point, b: Point): boolean {
+  if (Math.hypot(a.x - b.x, a.y - b.y) < 70) return false;
+  return world.smokes.some((smoke) => distanceToSegment(smoke, a, b) < smokeRadius(smoke) * 0.8);
 }
 
 export function update(world: World, dt: number): void {
@@ -302,9 +381,12 @@ export function update(world: World, dt: number): void {
     if (fighter.brain) think(world, fighter, fighter.brain, dt);
     moveFighter(fighter, dt);
     useGun(world, fighter, dt);
+    throwGrenade(world, fighter);
   }
   separate(world);
   moveBullets(world, dt);
+  moveGrenades(world, dt);
+  world.smokes = world.smokes.filter((smoke) => (smoke.left -= dt) > 0);
   updateMedkits(world, dt);
   if (world.config.mode === 'survival') updateWaves(world, dt);
   else if (world.timeLeft <= 0 || bestScore(world) >= world.goal) finish(world);
@@ -331,6 +413,8 @@ export function moveFighter(fighter: Fighter, dt: number): void {
   fighter.shield = Math.max(0, fighter.shield - dt);
   fighter.sinceShot += dt;
   fighter.sinceHurt += dt;
+  fighter.heat = Math.max(0, fighter.heat - COOLING * dt);
+  fighter.blind = Math.max(0, fighter.blind - dt);
   if (fighter.sinceHurt > REST_BEFORE_HEALING) fighter.hp = Math.min(MAX_HP, fighter.hp + HEALING_PER_SECOND * dt);
 }
 
@@ -339,6 +423,7 @@ function useGun(world: World, fighter: Fighter, dt: number): void {
   fighter.cooldown -= dt;
   if (fighter.reloading > 0) {
     fighter.reloading -= dt;
+    controls.pulls = 0;
     if (fighter.reloading > 0) return;
     fighter.ammo = MAGAZINE;
   }
@@ -349,16 +434,97 @@ function useGun(world: World, fighter: Fighter, dt: number): void {
     return;
   }
   controls.reload = false;
-  if (!controls.fire || fighter.cooldown > 0) return;
-  fighter.cooldown = FIRE_EVERY;
+  shoot(world, fighter);
+}
+
+/** Oddaje strzał, jeśli ktoś trzyma spust albo nacisnął przycisk, a broń jest gotowa. */
+export function shoot(world: World, fighter: Fighter): void {
+  const { controls } = fighter;
+  if (!(controls.fire || controls.pulls > 0) || fighter.cooldown > 0) return;
+  if (!controls.fire) controls.pulls--;
+  // Reszta z poprzedniej klatki sprawia, że seria idzie równo niezależnie od liczby klatek.
+  fighter.cooldown = FIRE_EVERY + Math.max(-0.03, fighter.cooldown);
   fighter.ammo--;
   fighter.sinceShot = 0;
   fighter.shield = 0;
-  const angle = fighter.aim + (Math.random() - 0.5) * 0.035;
+  const angle = fighter.aim + (Math.random() + Math.random() - 1) * (LEAST_SPREAD + HEAT_SPREAD * fighter.heat);
+  fighter.heat = Math.min(1, fighter.heat + HEAT_PER_SHOT);
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);
   world.bullets.push({ x: fighter.x, y: fighter.y, dx, dy, owner: fighter, left: LASER_REACH });
   world.events.push({ type: 'shot', by: fighter, x: fighter.x + dx * MUZZLE, y: fighter.y + dy * MUZZLE, dx, dy });
+}
+
+function throwGrenade(world: World, fighter: Fighter): void {
+  const { toss } = fighter.controls;
+  fighter.controls.toss = null;
+  if (!toss) return;
+  const index = GRENADES.indexOf(toss.kind);
+  if (!fighter.grenades[index]) return;
+  fighter.grenades[index]!--;
+  const reach = Math.max(60, Math.min(MOST_REACH, toss.reach));
+  const flight = 0.35 + reach / 720;
+  world.grenades.push({
+    id: world.nextId++,
+    kind: toss.kind,
+    x: fighter.x,
+    y: fighter.y,
+    z: 20,
+    vx: (Math.cos(toss.aim) * reach) / flight,
+    vy: (Math.sin(toss.aim) * reach) / flight,
+    vz: (GRAVITY * flight) / 2 - 20 / flight,
+    fuse: FUSE[toss.kind],
+    owner: fighter,
+  });
+  world.events.push({ type: 'toss', by: fighter });
+}
+
+function moveGrenades(world: World, dt: number): void {
+  const { map } = world;
+  const blocked = (x: number, y: number) => map.opaque[cellAt(map, x, y)] !== false;
+  world.grenades = world.grenades.filter((grenade) => {
+    // Od ścian się odbija.
+    if (blocked(grenade.x + grenade.vx * dt, grenade.y)) grenade.vx *= -0.45;
+    if (blocked(grenade.x, grenade.y + grenade.vy * dt)) grenade.vy *= -0.45;
+    if (!blocked(grenade.x + grenade.vx * dt, grenade.y + grenade.vy * dt)) {
+      grenade.x += grenade.vx * dt;
+      grenade.y += grenade.vy * dt;
+    }
+    grenade.vz -= GRAVITY * dt;
+    grenade.z += grenade.vz * dt;
+    if (grenade.z < 0) {
+      grenade.z = 0;
+      grenade.vz *= -0.35;
+      grenade.vx *= 0.4;
+      grenade.vy *= 0.4;
+    }
+    grenade.fuse -= dt;
+    if (grenade.fuse > 0) return true;
+    explode(world, grenade);
+    return false;
+  });
+}
+
+function explode(world: World, grenade: Grenade): void {
+  const { kind, x, y, owner } = grenade;
+  world.events.push({ type: 'blast', kind: GRENADES.indexOf(kind), x, y });
+  if (kind === 'smoke') world.smokes.push({ x, y, left: SMOKE_TIME });
+  if (kind === 'smoke' || !owner) return;
+  const reach = kind === 'frag' ? BLAST_REACH : FLASH_REACH;
+  for (const target of [...world.fighters]) {
+    // Swojej drużynie nie szkodzi, ale trzeba uważać na siebie.
+    if (!target.alive || (target !== owner && !areEnemies(owner, target))) continue;
+    const distance = Math.hypot(target.x - x, target.y - y);
+    if (distance > reach || (distance > 30 && !canSee(world.map, grenade, target))) continue;
+    const power = 1 - distance / reach;
+    if (kind === 'flash') {
+      const looking = Math.abs(wrapAngle(Math.atan2(y - target.y, x - target.x) - target.aim)) < 1.5;
+      target.blind = Math.max(target.blind, (0.7 + 2.6 * power) * (looking ? 1 : 0.5));
+    } else {
+      const strength = (target === owner ? 0.5 : 1) * (owner.human ? 1 : owner.damage / BULLET_DAMAGE);
+      hurt(world, target, owner, (12 + BLAST_DAMAGE * power) * strength, false, target.x, target.y);
+    }
+  }
 }
 
 /** Postacie nie wchodzą na siebie ani w ściany. */
@@ -427,12 +593,19 @@ export function flyBullets(world: World, dt: number): { bullet: Bullet; target: 
 
 function hit(world: World, bullet: Bullet, target: Fighter): void {
   const by = bullet.owner;
-  world.events.push({ type: 'hit', target, by, x: bullet.x, y: bullet.y });
+  const miss = Math.abs((target.x - bullet.x) * bullet.dy - (target.y - bullet.y) * bullet.dx);
+  const head = miss < HEAD_RADIUS;
+  hurt(world, target, by, by.damage * (head ? (by.human ? 2.3 : 1.4) : 1), head, bullet.x, bullet.y);
+}
+
+function hurt(world: World, target: Fighter, by: Fighter, damage: number, isHead: boolean, x: number, y: number): void {
+  const head = isHead ? 1 : 0;
+  world.events.push({ type: 'hit', target, by, x, y, head });
   // Dwa pociski mogą trafić w tej samej chwili, a liczy się tylko pierwszy, który wystarczył.
   if (target.shield > 0 || !target.alive) return;
-  target.hp -= by.damage;
+  target.hp -= damage;
   target.sinceHurt = 0;
-  if (target.brain) {
+  if (target.brain && by !== target) {
     target.brain.alertX = by.x;
     target.brain.alertY = by.y;
     target.brain.alertFor = 4;
@@ -441,9 +614,9 @@ function hit(world: World, bullet: Bullet, target: Fighter): void {
   target.alive = false;
   target.deaths++;
   target.respawnIn = RESPAWN_TIME;
-  by.kills++;
-  if (world.config.mode === 'team') world.teamScore[by.team as 0 | 1]++;
-  world.events.push({ type: 'out', target, by });
+  if (by !== target) by.kills++;
+  if (world.config.mode === 'team' && by !== target) world.teamScore[by.team as 0 | 1]++;
+  world.events.push({ type: 'out', target, by, head });
   if (world.config.mode === 'survival' && target.human) {
     world.lives--;
     if (world.lives <= 0 && !world.over) finish(world);

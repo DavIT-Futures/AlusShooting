@@ -1,4 +1,6 @@
 import type { Fighter } from '../game/world.ts';
+import { darken, tone } from './colors.ts';
+import type { Projection } from './projection.ts';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -95,6 +97,93 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
     ctx.arc(fighter.x, fighter.y, 31, 0, Math.PI * 2);
     ctx.stroke();
   }
+}
+
+/**
+ * Ludzik w widoku z ukosa. Składa się z cienkich warstw jedna nad drugą, więc można go oglądać z każdej strony.
+ * `dark` mówi, jak bardzo stoi w cieniu.
+ */
+export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, dark: number, clock: number): void {
+  const look = LOOKS[fighter.look % LOOKS.length]!;
+  const { controls, x, y } = fighter;
+  const moving = fighter.speed > 10;
+  const step = Math.sin(fighter.walked * 0.065) * (moving ? 9 : 0);
+  const recoil = Math.max(0, 1 - fighter.sinceShot / 0.1) * 5;
+  const bounce = moving ? Math.abs(Math.cos(fighter.walked * 0.065)) * 1.5 : 0;
+  const hurt = fighter.sinceHurt < 0.09;
+  const paint = (color: string) => (hurt ? '#ffffff' : darken(color, dark));
+  const layer = (z: number, angle: number) => {
+    view.floor(ctx, view.scale, z);
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+  };
+
+  layer(0, 0);
+  ctx.fillStyle = 'rgba(5, 7, 22, 0.35)';
+  ellipse(ctx, 4, 5, 21, 21);
+
+  const legs = moving ? Math.atan2(controls.moveY, controls.moveX) : fighter.aim;
+  for (let z = 1; z <= 13; z += 3) {
+    layer(z, legs);
+    const part = 1 - z / 16;
+    ctx.fillStyle = paint(z < 4 ? '#1d2030' : '#3a4060');
+    ellipse(ctx, step * part, -6.5, z < 4 ? 8 : 5.5, 5);
+    ellipse(ctx, -step * part, 6.5, z < 4 ? 8 : 5.5, 5);
+  }
+
+  for (let z = 14; z <= 28; z += 2) {
+    layer(z + bounce, fighter.aim);
+    if (z >= 17 && z <= 26) {
+      ctx.fillStyle = paint(tone(look.dark, -0.15));
+      ctx.fillRect(-19, -9, 12, 18);
+    }
+    ctx.fillStyle = paint(z === 14 ? '#22263a' : z < 21 ? look.dark : look.shirt);
+    const slim = z > 25 ? 3 : 0;
+    ellipse(ctx, -1, 0, 10 - slim / 2, 17 - slim);
+    if (z >= 20 && z <= 24) {
+      thick(ctx, 2, -14, 25 - recoil, -3, 8, paint(look.shirt));
+      thick(ctx, 2, 14, 15 - recoil, 4, 8, paint(look.shirt));
+      ctx.fillStyle = paint(z < 23 ? '#262b3d' : '#4d566f');
+      ctx.fillRect(8 - recoil, -3, z < 23 ? 36 : 22, 6);
+      ctx.fillStyle = paint('#f3c79b');
+      ellipse(ctx, 26 - recoil, -3, 4.5, 4.5);
+      ellipse(ctx, 16 - recoil, 4, 4.5, 4.5);
+    }
+  }
+
+  for (let z = 29; z <= 41; z += 2) {
+    layer(z + bounce, fighter.aim);
+    const hat = z >= 35;
+    ctx.fillStyle = paint(hat ? (z > 38 ? look.shirt : look.hat) : '#f3c79b');
+    if (z === 35) ellipse(ctx, 8, 0, 9, 8);
+    ellipse(ctx, 0, 0, z > 40 ? 6.5 : z > 38 ? 9 : 10, z > 40 ? 6.5 : z > 38 ? 9 : 10);
+    if (z === 33) {
+      // Oczy patrzą tam, gdzie laser.
+      ctx.fillStyle = paint('#1a1d2e');
+      ellipse(ctx, 9, -4, 2, 2);
+      ellipse(ctx, 9, 4, 2, 2);
+    }
+  }
+
+  if (fighter.shield > 0) {
+    layer(12, 0);
+    ctx.strokeStyle = `rgba(190, 235, 255, ${0.45 + 0.35 * Math.sin(clock * 14)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 31, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function thick(ctx: Ctx, x1: number, y1: number, x2: number, y2: number, width: number, color: string): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
 }
 
 function ellipse(ctx: Ctx, x: number, y: number, rx: number, ry: number): void {

@@ -1,5 +1,5 @@
 import type { DataConnection } from 'peerjs';
-import { newRelayKey, Relay, type RelayKey } from './relay.ts';
+import { Relay, type RelayKey } from './relay.ts';
 
 const TICK = 500;
 /** Po tylu ms bez wiadomości uznajemy, że dana droga nie działa. */
@@ -16,7 +16,6 @@ type Wire =
   | { k: 'f'; n: number; d: unknown }
   /** Znak życia: co już doszło i czy słychać drugi telefon bezpośrednio. */
   | { k: 's'; got: number; direct: boolean }
-  | { k: 'key'; key: RelayKey }
   | { k: 'bye' };
 
 export interface LinkEvents {
@@ -30,8 +29,7 @@ export interface LinkEvents {
  * Dopóki bezpośrednia działa, stan gry idzie tylko nią. Gdy ucichnie, od razu przejmuje go druga.
  */
 export class Link {
-  private readonly connection: DataConnection;
-  private readonly side: 'host' | 'guest';
+  private connection: DataConnection | null = null;
   private readonly events: LinkEvents;
   private readonly timer: ReturnType<typeof setInterval>;
   private fastChannel: RTCDataChannel | null = null;
@@ -50,26 +48,41 @@ export class Link {
   private closed = false;
   private route = '';
 
-  /** Połączenie musi być już otwarte. */
-  constructor(connection: DataConnection, side: 'host' | 'guest', events: LinkEvents) {
-    this.connection = connection;
-    this.side = side;
+  constructor(side: 'host' | 'guest', key: RelayKey, events: LinkEvents) {
     this.events = events;
     this.timer = setInterval(() => this.tick(), TICK);
-    connection.on('data', (data) => this.receive(data as Wire, true, false));
-    connection.on('error', console.warn);
-    this.openFastChannel();
-    if (side === 'host') {
-      const key = newRelayKey();
-      this.sendDirect({ k: 'key', key });
-      this.openRelay(key);
+    try {
+      this.relay = new Relay(key, side, (text) => this.receive(JSON.parse(text) as Wire, false, false), () => this.repeat(0));
+    } catch (error) {
+      console.warn(error);
     }
   }
 
+  /**
+   * Podłącza bezpośrednią drogę. Nie trzeba na nią czekać, bo wiadomości idą już przez internet.
+   * Gdy pierwsza próba się nie uda, można podłączyć następną.
+   */
+  attach(connection: DataConnection): void {
+    const ready = () => {
+      if (this.closed || this.directWorks) {
+        connection.close();
+        return;
+      }
+      this.connection?.close();
+      this.connection = connection;
+      this.openFastChannel(connection);
+      this.repeat(0);
+    };
+    connection.on('data', (data) => this.receive(data as Wire, true, false));
+    connection.on('error', console.warn);
+    if (connection.open) ready();
+    else connection.once('open', ready);
+  }
+
   /** Kanał, na którym zgubiona wiadomość nie zatrzymuje następnych. */
-  private openFastChannel(): void {
+  private openFastChannel(connection: DataConnection): void {
     try {
-      const channel = this.connection.peerConnection.createDataChannel('fast', { negotiated: true, id: FAST_CHANNEL, ordered: false, maxRetransmits: 0 });
+      const channel = connection.peerConnection.createDataChannel('fast', { negotiated: true, id: FAST_CHANNEL, ordered: false, maxRetransmits: 0 });
       channel.onmessage = (event) => this.receive(JSON.parse(event.data as string) as Wire, true, true);
       this.fastChannel = channel;
     } catch (error) {
@@ -78,20 +91,12 @@ export class Link {
     }
   }
 
-  private openRelay(key: RelayKey): void {
-    try {
-      this.relay ??= new Relay(key, this.side, (text) => this.receive(JSON.parse(text) as Wire, false, false));
-    } catch (error) {
-      console.warn(error);
-    }
-  }
-
-  private get directWorks(): boolean {
+  get directWorks(): boolean {
     return this.heardDirect && performance.now() - this.lastDirect < PATH_TIMEOUT;
   }
 
   private sendDirect(message: Wire): void {
-    if (!this.connection.open) return;
+    if (!this.connection?.open) return;
     try {
       void this.connection.send(message);
     } catch (error) {
@@ -125,13 +130,19 @@ export class Link {
     const sign: Wire = { k: 's', got: this.received, direct: now - this.lastDirect < PATH_TIMEOUT };
     this.sendFastDirect(sign);
     this.relay?.send(JSON.stringify(sign), true);
+    this.repeat(TICK);
+    void this.findRoute();
+    if (++this.missed > MOST_MISSED) this.lose();
+  }
+
+  /** Wysyła jeszcze raz niepotwierdzone wiadomości starsze niż `age` ms. */
+  private repeat(age: number): void {
+    const now = performance.now();
     for (const { message, at } of this.unconfirmed.values()) {
-      if (now - at < TICK) continue;
+      if (now - at < age) continue;
       this.sendFastDirect(message);
       this.relay?.send(JSON.stringify(message), true);
     }
-    void this.findRoute();
-    if (++this.missed > MOST_MISSED) this.lose();
   }
 
   private receive(message: Wire, direct: boolean, fast: boolean): void {
@@ -160,9 +171,6 @@ export class Link {
         this.heardDirect = message.direct;
         for (const n of this.unconfirmed.keys()) if (n <= message.got) this.unconfirmed.delete(n);
         break;
-      case 'key':
-        if (this.side === 'guest') this.openRelay(message.key);
-        break;
       case 'bye':
         this.lose();
         break;
@@ -171,7 +179,7 @@ export class Link {
 
   private async findRoute(): Promise<void> {
     try {
-      const stats = await this.connection.peerConnection?.getStats();
+      const stats = await this.connection?.peerConnection?.getStats();
       stats?.forEach((report) => {
         if (report.type !== 'candidate-pair' || !report.nominated || report.state !== 'succeeded') return;
         const kind = (id: string) => (stats.get(id) as { candidateType?: string } | undefined)?.candidateType ?? '?';
@@ -208,6 +216,6 @@ export class Link {
     clearInterval(this.timer);
     this.relay?.close();
     // Daje pożegnaniu chwilę na wyjście.
-    setTimeout(() => this.connection.close(), 300);
+    setTimeout(() => this.connection?.close(), 300);
   }
 }

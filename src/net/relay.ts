@@ -1,7 +1,7 @@
 /**
  * Zapasowa droga między telefonami, gdy bezpośrednie połączenie nie działa: publiczne serwery MQTT.
- * Wiadomości są zaszyfrowane kluczem, który telefony przekazały sobie wcześniej bezpośrednio,
- * więc serwer widzi tylko losowe bajty pod losową nazwą.
+ * Wiadomości są zaszyfrowane kluczem, który telefony przekazały sobie wcześniej przez serwer PeerJS,
+ * więc serwer MQTT widzi tylko losowe bajty pod losową nazwą.
  */
 const BROKERS: string[] = import.meta.env?.VITE_RELAY
   ? String(import.meta.env.VITE_RELAY).split(',')
@@ -24,6 +24,11 @@ export function newRelayKey(): RelayKey {
   return { topic: `alusshooting/${random()}`, secret: random() };
 }
 
+/** Klucz przychodzi z innego telefonu, więc trzeba sprawdzić, czy naprawdę wygląda jak klucz. */
+export function isRelayKey(key: any): key is RelayKey {
+  return /^alusshooting\/[0-9a-f]{32}$/.test(key?.topic) && /^[0-9a-f]{32}$/.test(key?.secret);
+}
+
 export class Relay {
   private readonly sockets = new Map<string, WebSocket>();
   private readonly ready = new Set<WebSocket>();
@@ -31,16 +36,18 @@ export class Relay {
   private readonly sendTopic: string;
   private readonly receiveTopic: string;
   private readonly onMessage: (text: string) => void;
+  private readonly onOpen: () => void;
   private readonly timer: ReturnType<typeof setInterval>;
   private outgoing: Promise<void> = Promise.resolve();
   private incoming: Promise<void> = Promise.resolve();
   private closed = false;
 
-  constructor(key: RelayKey, side: 'host' | 'guest', onMessage: (text: string) => void) {
+  constructor(key: RelayKey, side: 'host' | 'guest', onMessage: (text: string) => void, onOpen: () => void) {
     this.key = crypto.subtle.importKey('raw', unhex(key.secret), 'AES-GCM', false, ['encrypt', 'decrypt']);
     this.sendTopic = `${key.topic}/${side}`;
     this.receiveTopic = `${key.topic}/${side === 'host' ? 'guest' : 'host'}`;
     this.onMessage = onMessage;
+    this.onOpen = onOpen;
     for (const broker of BROKERS) this.connect(broker);
     this.timer = setInterval(() => {
       for (const socket of this.ready) socket.send(Uint8Array.of(0xc0, 0));
@@ -77,7 +84,10 @@ export class Relay {
 
   private handle(socket: WebSocket, type: number, body: Uint8Array): void {
     if (type === 2 && body[1] === 0) socket.send(packet(0x82, [0, 1], text(this.receiveTopic), [0]));
-    if (type === 9) this.ready.add(socket);
+    if (type === 9) {
+      this.ready.add(socket);
+      this.onOpen();
+    }
     if (type !== 3) return;
     const topicLength = body[0]! * 256 + body[1]!;
     const sealed = body.slice(2 + topicLength);

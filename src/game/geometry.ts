@@ -61,6 +61,13 @@ export function canSee(map: GameMap, a: Point, b: Point): boolean {
   return raycast(map, a.x, a.y, (b.x - a.x) / distance, (b.y - a.y) / distance, distance) >= distance - 0.01;
 }
 
+/** Najmniejsza odległość punktu od odcinka. */
+export function distanceToSegment(point: Point, a: Point, b: Point): number {
+  const [dx, dy] = [b.x - a.x, b.y - a.y];
+  const part = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(point.x - a.x - dx * part, point.y - a.y - dy * part);
+}
+
 /** Czy postać o danym promieniu przejdzie prosto z punktu do punktu. */
 export function canWalk(map: GameMap, a: Point, b: Point, radius: number): boolean {
   const distance = Math.hypot(b.x - a.x, b.y - a.y);

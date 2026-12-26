@@ -1,4 +1,4 @@
-import { lightShape } from '../game/geometry.ts';
+import { lightShape, raycast } from '../game/geometry.ts';
 import { TILE, type GameMap, type Point } from '../game/maps.ts';
 import {
   FLASHLIGHT_HALF,
@@ -8,12 +8,22 @@ import {
   LAMP_REACH,
   laserOf,
   MAX_HP,
+  GRENADES,
+  smokeRadius,
   type Fighter,
+  type Smoke,
+  type Toss,
   type World,
   type WorldEvent,
 } from '../game/world.ts';
-import { drawFighter, LOOKS } from './figures.ts';
+import { t } from '../language.ts';
+import { settings } from '../settings.ts';
+import { drawSolid, solidsOf, type Solid } from './blocks.ts';
+import { Effects, GUN_HEIGHT, softSprite } from './effects.ts';
+import { drawFighter, drawTallFighter, LOOKS } from './figures.ts';
+import { Shade, type Light } from './lights.ts';
 import { drawMap } from './mapArt.ts';
+import { Projection } from './projection.ts';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -25,17 +35,12 @@ const DARKNESS_SCALE = 0.5;
 const EDGE = 90;
 const MOST_PIXELS = 1920;
 
-interface Particle extends Point {
-  vx: number;
-  vy: number;
-  size: number;
-  color: string;
-  age: number;
-  life: number;
-  puff: boolean;
-}
+const BLOOD = '#a3141f';
+/** Tyle sekund świeci wybuch. */
+const BLAST_SHINE = 0.3;
+const GRENADE_COLORS = ['#5f7a3c', '#9aa3b2', '#e8edf7'];
 
-interface Lamp extends Point {
+interface Lamp extends Light {
   shape: Path2D;
 }
 
@@ -48,13 +53,17 @@ export class Renderer {
   private art: HTMLCanvasElement | null = null;
   private lamps: Lamp[] = [];
   private roofs = new Path2D();
-  private particles: Particle[] = [];
+  private solids: Solid[] = [];
+  private shade: Shade | null = null;
+  private lights: Light[] = [];
+  private readonly effects = new Effects();
+  private readonly view = new Projection();
+  /** Rzut, w który gracz właśnie celuje. */
+  toss: Toss | null = null;
   private quality = 1;
   private scale = 1;
   private viewWidth = 0;
   private viewHeight = 0;
-  private cameraX = 0;
-  private cameraY = 0;
   private shake = 0;
   private visible = new Set<Fighter>();
 
@@ -88,12 +97,16 @@ export class Renderer {
   }
 
   private prepare(map: GameMap): void {
-    if (this.map === map) return;
+    if (this.map === map && this.view.mode === settings.view) return;
     this.map = map;
+    this.view.mode = settings.view;
+    const { iso } = this.view;
     // Zwalnia pamięć po poprzedniej mapie, bo telefon może mieć jej mało.
     if (this.art) this.art.width = this.art.height = 0;
-    this.art = drawMap(map, Math.min(this.scale, 1.5));
-    this.lamps = map.lamps.map((lamp) => ({ ...lamp, shape: path(lightShape(map, lamp.x, lamp.y, LAMP_REACH)) }));
+    this.art = drawMap(map, Math.min(this.scale, 1.5), iso);
+    this.solids = iso ? solidsOf(map) : [];
+    this.lamps = map.lamps.map((lamp) => ({ ...lamp, reach: LAMP_REACH, power: 0.62, shape: path(lightShape(map, lamp.x, lamp.y, LAMP_REACH)) }));
+    this.shade = new Shade(map, this.lamps);
     this.roofs = new Path2D();
     map.indoor.forEach((indoor, cell) => {
       if (indoor) this.roofs.rect((cell % map.columns) * TILE - 0.5, Math.floor(cell / map.columns) * TILE - 0.5, TILE + 1, TILE + 1);
@@ -102,43 +115,77 @@ export class Renderer {
 
   /** Nowa gra zaczyna się od razu przy postaci, bez przesuwania kamery przez całą mapę. */
   reset(focus: Fighter): void {
-    this.cameraX = focus.x;
-    this.cameraY = focus.y;
-    this.particles = [];
+    this.view.cameraX = focus.x;
+    this.view.cameraY = focus.y;
+    this.effects.clear();
+    this.toss = null;
     this.shake = 0;
   }
 
   /** Miejsce na mapie pod punktem ekranu. Oba argumenty są od 0 do 1. */
   toWorld(x: number, y: number): Point {
-    return { x: this.cameraX + (x - 0.5) * this.viewWidth, y: this.cameraY + (y - 0.5) * this.viewHeight };
+    // W widoku z ukosa laser jest nad podłogą, więc kropka ma być pod kursorem.
+    return this.view.unproject((x - 0.5) * this.viewWidth, (y - 0.5) * this.viewHeight + (this.view.iso ? GUN_HEIGHT : 0));
+  }
+
+  /** Kierunek na ekranie, na przykład wychylenie gałki, jako kierunek na mapie. Długość się nie zmienia. */
+  toWorldDirection(x: number, y: number): Point {
+    const way = this.view.direction(x, y);
+    const scale = Math.hypot(x, y) / (Math.hypot(way.x, way.y) || 1);
+    return { x: way.x * scale, y: way.y * scale };
   }
 
   /** Rysuje świat oczami `viewer`. Bez niego widać wszystko, tak jak w tle menu. */
   draw(world: World, focus: Fighter, viewer: Fighter | null, dt: number, frozen = false): void {
     this.prepare(world.map);
     this.moveCamera(world, focus, dt);
-    if (!frozen) this.moveParticles(dt);
     this.visible = new Set(world.fighters.filter((fighter) => fighter.alive && (!viewer || fighter === viewer || this.shows(world, viewer, fighter))));
+    if (!frozen) {
+      this.smokeBarrels(dt);
+      this.effects.update(dt);
+    }
 
-    const { ctx } = this;
-    const left = this.cameraX - this.viewWidth / 2 + (Math.random() - 0.5) * this.shake;
-    const top = this.cameraY - this.viewHeight / 2 + (Math.random() - 0.5) * this.shake;
+    const { ctx, view } = this;
+    view.scale = this.scale;
+    view.halfWidth = this.viewWidth / 2 + (Math.random() - 0.5) * this.shake;
+    view.halfHeight = this.viewHeight / 2 + (Math.random() - 0.5) * this.shake;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#0a0d1c';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    ctx.setTransform(this.scale, 0, 0, this.scale, -left * this.scale, -top * this.scale);
+    view.floor(ctx);
     ctx.drawImage(this.art!, 0, 0, world.map.width, world.map.height);
+    this.effects.drawStains(ctx, view);
+    this.collectLights(world, viewer);
 
-    this.drawMedkits(world);
-    for (const particle of this.particles) if (particle.puff) drawParticle(ctx, particle);
-    for (const fighter of this.visible) drawFighter(ctx, fighter, world.clock);
+    if (view.iso) {
+      this.drawLight(world, viewer);
+      this.drawStanding(world, viewer);
+      this.effects.drawMatte(ctx, view, (x, y) => this.shade!.at(x, y));
+      for (const smoke of world.smokes) this.drawSmoke(world, smoke, this.shade!.at(smoke.x, smoke.y));
+    } else {
+      this.drawMedkits(world);
+      for (const fighter of this.visible) {
+        view.floor(ctx);
+        drawFighter(ctx, fighter, world.clock);
+      }
+      this.drawGrenades(world, () => 0);
+      this.effects.drawMatte(ctx, view, () => 0);
+      for (const smoke of world.smokes) this.drawSmoke(world, smoke, 0);
+      this.drawLight(world, viewer);
+    }
 
-    this.drawLight(world, viewer, left, top);
-
+    this.drawFlames();
     this.drawBullets(world);
-    for (const particle of this.particles) if (!particle.puff) drawParticle(ctx, particle);
+    this.effects.drawGlowing(ctx, view);
     for (const fighter of this.visible) this.drawLaser(world, fighter, fighter === focus);
+    if (viewer?.alive && this.toss) this.drawToss(world, viewer, this.toss);
     for (const fighter of this.visible) this.drawHealth(world, fighter, viewer);
+    this.effects.drawLabels(ctx, view);
+    if (viewer?.alive && viewer.blind > 0) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, viewer.blind * 1.1) * 0.97})`;
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    }
   }
 
   private shows(world: World, viewer: Fighter, fighter: Fighter): boolean {
@@ -149,34 +196,89 @@ export class Renderer {
   private moveCamera(world: World, focus: Fighter, dt: number): void {
     const ahead = focus.human ? 110 : 40;
     const follow = Math.min(1, dt * 7);
-    this.cameraX += (focus.x + Math.cos(focus.aim) * ahead - this.cameraX) * follow;
-    this.cameraY += (focus.y + Math.sin(focus.aim) * ahead - this.cameraY) * follow;
-    const limit = (value: number, view: number, size: number) =>
-      view >= size + EDGE * 2 ? size / 2 : Math.max(view / 2 - EDGE, Math.min(size - view / 2 + EDGE, value));
-    this.cameraX = limit(this.cameraX, this.viewWidth, world.map.width);
-    this.cameraY = limit(this.cameraY, this.viewHeight, world.map.height);
+    const { view } = this;
+    view.cameraX += (focus.x + Math.cos(focus.aim) * ahead - view.cameraX) * follow;
+    view.cameraY += (focus.y + Math.sin(focus.aim) * ahead - view.cameraY) * follow;
+    const limit = (value: number, seen: number, size: number) => {
+      // Z ukosa mapa jest rombem, więc wystarczy nie odchodzić za blisko jej brzegu.
+      const near = view.iso ? 230 : seen / 2 - EDGE;
+      return near * 2 >= size ? size / 2 : Math.max(near, Math.min(size - near, value));
+    };
+    view.cameraX = limit(view.cameraX, this.viewWidth, world.map.width);
+    view.cameraY = limit(view.cameraY, this.viewHeight, world.map.height);
     this.shake *= Math.exp(-dt * 9);
   }
 
-  private onScreen(point: Point, margin: number): boolean {
-    return (
-      Math.abs(point.x - this.cameraX) < this.viewWidth / 2 + margin && Math.abs(point.y - this.cameraY) < this.viewHeight / 2 + margin
-    );
+  /** Po dłuższej serii z lufy jeszcze przez chwilę leci dym. */
+  private smokeBarrels(dt: number): void {
+    for (const { heat, sinceShot, aim, x, y } of this.visible) {
+      if (heat < 0.25 || sinceShot < 0.05 || Math.random() > dt * 26) continue;
+      this.effects.barrelSmoke(x + Math.cos(aim) * 46, y + Math.sin(aim) * 46, 0, 0, 0.32 * heat + 0.08);
+    }
+  }
+
+  /** Wszystko, co teraz świeci, oprócz lamp. */
+  private collectLights(world: World, viewer: Fighter | null): void {
+    const night = world.config.time === 'night';
+    this.lights = [];
+    for (const fighter of world.fighters) {
+      if (!fighter.alive || !this.view.sees(fighter, FLASHLIGHT_REACH)) continue;
+      const { x, y, aim } = fighter;
+      if (fighter.light) this.lights.push({ x, y, aim, reach: FLASHLIGHT_REACH, half: FLASHLIGHT_HALF, power: 0.95 });
+      if (fighter.sinceShot < 0.06) this.lights.push({ x, y, reach: 260, power: 0.75 });
+      if (night && (fighter === viewer || (viewer && fighter.team === viewer.team))) this.lights.push({ x, y, reach: GLOW_REACH, power: 0.6 });
+    }
+    for (const { kind, x, y, age } of this.effects.blasts) {
+      if (kind !== 1 && age < BLAST_SHINE) this.lights.push({ x, y, reach: 520, power: 0.98 * (1 - age / BLAST_SHINE) });
+    }
+    this.shade!.begin(night, this.lights, night || !viewer?.alive ? null : viewer);
+  }
+
+  /** Widok z ukosa: ściany, przedmioty i postacie od najdalszych do najbliższych. */
+  private drawStanding(world: World, viewer: Fighter | null): void {
+    const { ctx, view } = this;
+    const shade = this.shade!;
+    const items: { depth: number; draw(): void }[] = [];
+    // Tego, co zasłania moją postać albo kogoś, kogo widzę, nie rysuje się w pełni.
+    const people = viewer ? [...this.visible].map((fighter) => ({ depth: fighter.x + fighter.y, at: view.point(fighter.x, fighter.y, 18) })) : [];
+    for (const solid of this.solids) {
+      const middle = { x: solid.x + TILE / 2, y: solid.y + TILE / 2 };
+      if (!view.sees(middle, 110)) continue;
+      const depth = middle.x + middle.y;
+      items.push({
+        depth,
+        draw: () => {
+          const spot = view.point(middle.x, middle.y);
+          const hides = people.some((one) => one.depth < depth && Math.abs(one.at.x - spot.x) < 58 && one.at.y > spot.y - solid.height - 34 && one.at.y < spot.y + 34);
+          ctx.globalAlpha = hides ? 0.38 : 1;
+          drawSolid(ctx, view, shade, solid);
+          ctx.globalAlpha = 1;
+        },
+      });
+    }
+    for (const fighter of this.visible) {
+      if (!view.sees(fighter, 80)) continue;
+      items.push({ depth: fighter.x + fighter.y, draw: () => drawTallFighter(ctx, view, fighter, Math.min(0.8, shade.at(fighter.x, fighter.y)), world.clock) });
+    }
+    items.sort((a, b) => a.depth - b.depth);
+    this.drawMedkits(world);
+    for (const item of items) item.draw();
+    this.drawGrenades(world, (x, y) => shade.at(x, y));
   }
 
   /** Noc, cień pod dachem i miejsca zasłonięte ścianami. Światła wycinają w tym dziury. */
-  private drawLight(world: World, viewer: Fighter | null, left: number, top: number): void {
-    const { dark, ctx } = this;
+  private drawLight(world: World, viewer: Fighter | null): void {
+    const { dark, ctx, view } = this;
     const { map } = world;
     const night = world.config.time === 'night';
-    const scale = this.scale * DARKNESS_SCALE;
     dark.setTransform(1, 0, 0, 1, 0, 0);
     dark.globalCompositeOperation = 'source-over';
     dark.clearRect(0, 0, this.darkness.width, this.darkness.height);
-    dark.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
     dark.fillStyle = night ? 'rgba(5, 7, 22, 0.95)' : 'rgba(12, 14, 44, 0.26)';
-    if (night) dark.fillRect(left, top, this.viewWidth, this.viewHeight);
-    else dark.fill(this.roofs);
+    if (night) dark.fillRect(0, 0, this.darkness.width, this.darkness.height);
+    view.floor(dark, this.scale * DARKNESS_SCALE);
+    view.floor(ctx);
+    if (!night) dark.fill(this.roofs);
 
     dark.globalCompositeOperation = 'destination-out';
     const strength = night ? 0.17 : 0.1;
@@ -191,45 +293,43 @@ export class Renderer {
     };
 
     if (night) {
-      for (const lamp of this.lamps) if (this.onScreen(lamp, LAMP_REACH)) shine(lamp.shape, lamp.x, lamp.y, LAMP_REACH, 0.62, 0.1);
+      for (const lamp of this.lamps) if (view.sees(lamp, LAMP_REACH)) shine(lamp.shape, lamp.x, lamp.y, LAMP_REACH, 0.62, 0.1);
     }
-    for (const fighter of world.fighters) {
-      if (!fighter.alive || !this.onScreen(fighter, FLASHLIGHT_REACH)) continue;
-      const { x, y } = fighter;
-      if (fighter.light) {
+    for (const { x, y, reach, power, aim, half } of this.lights) {
+      if (half !== undefined) {
         // Bliżej brzegu stożek słabnie, więc wygląda jak prawdziwa latarka, a nie jak wycinek koła.
-        const wide = path(lightShape(map, x, y, FLASHLIGHT_REACH, fighter.aim, FLASHLIGHT_HALF));
-        const narrow = path(lightShape(map, x, y, FLASHLIGHT_REACH, fighter.aim, FLASHLIGHT_HALF * 0.72));
-        shine(wide, x, y, FLASHLIGHT_REACH, 0.7, strength * 0.5);
-        shine(narrow, x, y, FLASHLIGHT_REACH, 0.95, strength);
-      }
-      if (fighter.sinceShot < 0.06) shine(path(lightShape(map, x, y, 260)), x, y, 260, 0.75, 0.25);
-      if (night && (fighter === viewer || (viewer && fighter.team === viewer.team))) {
-        shine(path(lightShape(map, x, y, GLOW_REACH)), x, y, GLOW_REACH, 0.6, 0);
+        shine(path(lightShape(map, x, y, reach, aim, half)), x, y, reach, 0.7, strength * 0.5);
+        shine(path(lightShape(map, x, y, reach, aim, half * 0.72)), x, y, reach, power, strength);
+      } else {
+        const bright = reach !== GLOW_REACH;
+        shine(path(lightShape(map, x, y, reach)), x, y, reach, power, bright ? 0.3 * power : 0);
       }
     }
 
     if (!night && viewer?.alive) {
       // Za ścianą nic nie widać, więc to miejsce jest przyciemnione.
       const seen = path(lightShape(map, viewer.x, viewer.y, 1600));
-      seen.rect(left, top, this.viewWidth, this.viewHeight);
+      seen.rect(-3000, -3000, map.width + 6000, map.height + 6000);
       dark.globalCompositeOperation = 'source-over';
       dark.fillStyle = 'rgba(12, 14, 44, 0.34)';
       dark.fill(seen, 'evenodd');
     }
-    ctx.drawImage(this.darkness, left, top, this.darkness.width / scale, this.darkness.height / scale);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.darkness, 0, 0, this.darkness.width / DARKNESS_SCALE, this.darkness.height / DARKNESS_SCALE);
   }
 
   private drawLaser(world: World, fighter: Fighter, main: boolean): void {
     if (fighter.reloading > 0 && !main) return;
-    const { ctx } = this;
+    const { ctx, view } = this;
     const { length } = laserOf(world, fighter);
     const [dx, dy] = [Math.cos(fighter.aim), Math.sin(fighter.aim)];
     const start = Math.min(46, length);
-    const [x, y] = [fighter.x + dx * length, fighter.y + dy * length];
+    const from = view.point(fighter.x + dx * start, fighter.y + dy * start, GUN_HEIGHT);
+    const { x, y } = view.point(fighter.x + dx * length, fighter.y + dy * length, GUN_HEIGHT);
+    view.upright(ctx);
     ctx.globalAlpha = main ? 1 : 0.4;
     ctx.beginPath();
-    ctx.moveTo(fighter.x + dx * start, fighter.y + dy * start);
+    ctx.moveTo(from.x, from.y);
     ctx.lineTo(x, y);
     ctx.strokeStyle = 'rgba(255, 40, 50, 0.22)';
     ctx.lineWidth = 6;
@@ -238,32 +338,123 @@ export class Renderer {
     ctx.lineWidth = 1.6;
     ctx.stroke();
     // Czerwona kropka celownika
-    ctx.fillStyle = glow(ctx, x, y, 18, 'rgba(255, 50, 60, 0.9)', 'rgba(255, 30, 40, 0.35)', 'rgba(255, 30, 40, 0)');
-    ctx.fillRect(x - 18, y - 18, 36, 36);
+    ctx.drawImage(softSprite('#ff323c'), x - 16, y - 16, 32, 32);
     circle(ctx, x, y, main ? 5.5 : 4, '#ff2b38');
     circle(ctx, x, y, main ? 2.2 : 1.5, '#ffd9dc');
     ctx.globalAlpha = 1;
   }
 
+  /** Płomień z lufy: przez chwilę po strzale, za każdym razem trochę inny. */
+  private drawFlames(): void {
+    const { ctx, view } = this;
+    ctx.globalCompositeOperation = 'lighter';
+    for (const fighter of this.visible) {
+      if (fighter.sinceShot > 0.055) continue;
+      const long = (1 - fighter.sinceShot / 0.09) * (30 + Math.random() * 20);
+      view.floor(ctx, view.scale, GUN_HEIGHT);
+      ctx.translate(fighter.x, fighter.y);
+      ctx.rotate(fighter.aim);
+      ctx.translate(42, -3);
+      for (const [size, color] of [[1, 'rgba(255, 120, 30, 0.75)'], [0.65, 'rgba(255, 210, 90, 0.9)'], [0.35, 'rgba(255, 255, 235, 1)']] as const) {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        for (const [angle, reach] of [[-1, 0.4], [-0.45, 0.22], [0, 1], [0.45, 0.22], [1, 0.4], [Math.PI, 0.1]] as const) {
+          ctx.lineTo(Math.cos(angle) * reach * long * size, Math.sin(angle) * reach * long * size);
+        }
+        ctx.fill();
+      }
+      ctx.drawImage(softSprite('#ffb54a'), -26, -32, 64, 64);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
   private drawBullets(world: World): void {
-    const { ctx } = this;
+    const { ctx, view } = this;
+    view.upright(ctx);
     ctx.lineCap = 'round';
     for (const bullet of world.bullets) {
-      const tail = Math.min(60, 1500 - bullet.left);
-      ctx.strokeStyle = 'rgba(255, 226, 130, 0.9)';
+      const tail = Math.min(90, 1500 - bullet.left);
+      const from = view.point(bullet.x - bullet.dx * tail, bullet.y - bullet.dy * tail, GUN_HEIGHT);
+      const to = view.point(bullet.x, bullet.y, GUN_HEIGHT);
+      const fade = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+      fade.addColorStop(0, 'rgba(255, 190, 90, 0)');
+      fade.addColorStop(1, 'rgba(255, 240, 180, 1)');
+      ctx.strokeStyle = fade;
       ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.moveTo(bullet.x - bullet.dx * tail, bullet.y - bullet.dy * tail);
-      ctx.lineTo(bullet.x, bullet.y);
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
       ctx.stroke();
     }
     ctx.lineCap = 'butt';
   }
 
+  private drawGrenades(world: World, darkness: (x: number, y: number) => number): void {
+    const { ctx, view } = this;
+    for (const grenade of world.grenades) {
+      if (!view.sees(grenade, 60)) continue;
+      view.floor(ctx);
+      circle(ctx, grenade.x, grenade.y, 7, 'rgba(5, 7, 22, 0.4)');
+      view.upright(ctx);
+      const { x, y } = view.point(grenade.x, grenade.y, grenade.z + 6);
+      // Z góry nie widać wysokości, więc wyżej lecący granat jest po prostu większy.
+      const size = 7 + (view.iso ? 0 : grenade.z * 0.06);
+      const lift = view.iso ? 0 : grenade.z * 0.25;
+      ctx.globalAlpha = 1 - darkness(grenade.x, grenade.y) * 0.5;
+      circle(ctx, x, y - lift, size + 1.5, '#10142a');
+      circle(ctx, x, y - lift, size, GRENADE_COLORS[GRENADES.indexOf(grenade.kind)]!);
+      ctx.globalAlpha = 1;
+      if (grenade.kind !== 'smoke' && Math.sin(world.clock * 30) > 0) circle(ctx, x, y - lift, 2.6, '#ff3b46');
+    }
+  }
+
+  private drawSmoke(world: World, smoke: Smoke, dark: number): void {
+    const { ctx, view } = this;
+    if (!view.sees(smoke, 200)) return;
+    const reach = smokeRadius(smoke);
+    const sprite = softSprite('#b9bfcc');
+    view.upright(ctx);
+    for (let i = 0; i < 14; i++) {
+      // Kłęby powoli krążą, a za ścianę dym nie przechodzi.
+      const angle = i * 2.4 + world.clock * (i % 2 ? 0.12 : -0.09);
+      const far = raycast(world.map, smoke.x, smoke.y, Math.cos(angle), Math.sin(angle), reach * Math.sqrt(i / 14));
+      const size = reach * (0.55 + 0.08 * Math.sin(world.clock * 0.9 + i));
+      const { x, y } = view.point(smoke.x + Math.cos(angle) * far * 0.85, smoke.y + Math.sin(angle) * far * 0.85, 14 + (i % 4) * 9);
+      ctx.globalAlpha = 0.5 * Math.min(1, smoke.left / 1.5) * (1 - dark * 0.88);
+      ctx.drawImage(sprite, x - size, y - size * (view.iso ? 0.8 : 1), size * 2, size * (view.iso ? 1.6 : 2));
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Łuk lotu i kółko tam, gdzie granat spadnie. */
+  private drawToss(world: World, fighter: Fighter, toss: Toss): void {
+    const { ctx, view } = this;
+    const [dx, dy] = [Math.cos(toss.aim), Math.sin(toss.aim)];
+    const reach = raycast(world.map, fighter.x, fighter.y, dx, dy, toss.reach);
+    const [x, y] = [fighter.x + dx * reach, fighter.y + dy * reach];
+    ctx.strokeStyle = 'rgba(255, 217, 138, 0.9)';
+    ctx.lineWidth = 3;
+    view.floor(ctx);
+    ctx.beginPath();
+    ctx.arc(x, y, 26, 0, Math.PI * 2);
+    ctx.stroke();
+    view.upright(ctx);
+    ctx.setLineDash([9, 9]);
+    ctx.beginPath();
+    for (let i = 0; i <= 12; i++) {
+      const part = i / 12;
+      const spot = view.point(fighter.x + dx * reach * part, fighter.y + dy * reach * part, 20 * (1 - part) + 340 * part * (1 - part) * (toss.reach / 430));
+      ctx.lineTo(spot.x, spot.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
   private drawMedkits(world: World): void {
-    const { ctx } = this;
+    const { ctx, view } = this;
     for (const medkit of world.medkits) {
-      if (medkit.returnIn > 0) continue;
+      if (medkit.returnIn > 0 || !view.sees(medkit, 40)) continue;
+      view.floor(ctx);
       const size = 15 + Math.sin(world.clock * 4) * 1.5;
       ctx.fillStyle = 'rgba(10, 12, 35, 0.3)';
       ctx.fillRect(medkit.x - size + 4, medkit.y - size + 5, size * 2, size * 2);
@@ -279,85 +470,67 @@ export class Renderer {
 
   private drawHealth(world: World, fighter: Fighter, viewer: Fighter | null): void {
     if (fighter === viewer || !viewer) return;
+    const { ctx, view } = this;
+    const spot = view.point(fighter.x, fighter.y, 62);
+    const [x, y] = [spot.x - 24, spot.y - (view.iso ? 0 : 44)];
+    view.upright(ctx);
     if (fighter.human) {
-      const { ctx } = this;
       ctx.font = '700 15px Rubik, sans-serif';
       ctx.textAlign = 'center';
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(8, 10, 24, 0.8)';
-      ctx.strokeText(fighter.name, fighter.x, fighter.y - 53);
+      ctx.strokeText(fighter.name, spot.x, y - 9);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(fighter.name, fighter.x, fighter.y - 53);
+      ctx.fillText(fighter.name, spot.x, y - 9);
     }
     const friend = fighter.team === viewer.team;
     if (fighter.hp >= MAX_HP && !friend && world.config.mode !== 'deathmatch') return;
-    const { ctx } = this;
-    const [x, y] = [fighter.x - 24, fighter.y - 44];
     ctx.fillStyle = 'rgba(8, 10, 24, 0.75)';
     ctx.fillRect(x - 2, y - 2, 52, 9);
     ctx.fillStyle = LOOKS[fighter.look % LOOKS.length]!.shirt;
     ctx.fillRect(x, y, (48 * Math.max(0, fighter.hp)) / MAX_HP, 5);
   }
 
-  /** Iskry, dym i konfetti po tym, co się stało w świecie. */
+  /** Iskry, dym i plamy po tym, co się stało w świecie. */
   react(event: WorldEvent, viewer: Fighter | null): void {
+    const { effects } = this;
     switch (event.type) {
       case 'shot':
-        this.burst(event.x, event.y, 3, '#ffe9a8', 160, 0.12, 5);
-        if (event.by === viewer) this.shake = Math.max(this.shake, 3);
+        effects.shot(event.x, event.y, Math.atan2(event.dy, event.dx));
+        if (event.by === viewer) this.shake = Math.max(this.shake, 3.5);
         break;
       case 'wall':
-        this.burst(event.x, event.y, 5, '#ffd27a', 190, 0.25, 3, Math.atan2(-event.dy, -event.dx), 1.1);
+        effects.wall(event.x, event.y, Math.atan2(-event.dy, -event.dx));
         break;
-      case 'hit':
-        this.burst(event.x, event.y, 6, '#ffffff', 200, 0.25, 4);
-        if (event.target === viewer) this.shake = 9;
+      case 'hit': {
+        const { target, by, x, y } = event;
+        const angle = Math.atan2(target.y - by.y, target.x - by.x);
+        effects.hit(x, y, angle, target.shield > 0 ? null : this.stainColor(target), event.head === 1);
+        if (target === viewer) this.shake = Math.max(this.shake, 9);
+        if (event.head && by === viewer && target.shield <= 0) effects.label(target.x, target.y, t({ pl: 'W głowę!', en: 'Headshot!' }), '#ffd98a');
         break;
+      }
       case 'out': {
         const { x, y, look } = event.target;
-        if (!this.visible.has(event.target)) break;
-        for (let i = 0; i < 9; i++) this.add(x, y, '#dfe5f2', 60 + Math.random() * 70, Math.random() * 7, 0.8, 15, true);
-        this.burst(x, y, 16, LOOKS[look % LOOKS.length]!.shirt, 260, 0.7, 6);
-        this.burst(x, y, 8, '#ffd84d', 300, 0.6, 5);
+        if (this.visible.has(event.target)) effects.out(x, y, this.stainColor(event.target), LOOKS[look % LOOKS.length]!.shirt);
+        break;
+      }
+      case 'blast': {
+        effects.blast(event.kind, event.x, event.y);
+        const distance = Math.hypot(event.x - this.view.cameraX, event.y - this.view.cameraY);
+        if (event.kind !== 1) this.shake = Math.max(this.shake, (event.kind === 0 ? 34 : 14) * Math.max(0, 1 - distance / 900));
         break;
       }
       case 'heal':
-        if (event.who === viewer || this.visible.has(event.who)) this.burst(event.who.x, event.who.y, 12, '#58e08f', 130, 0.6, 5);
+        if (event.who === viewer || this.visible.has(event.who)) effects.heal(event.who.x, event.who.y);
         break;
     }
   }
 
-  private burst(x: number, y: number, count: number, color: string, speed: number, life: number, size: number, angle = 0, spread = Math.PI): void {
-    for (let i = 0; i < count; i++) {
-      this.add(x, y, color, speed * (0.4 + Math.random() * 0.8), angle + (Math.random() * 2 - 1) * spread, life, size, false);
-    }
+  private stainColor(fighter: Fighter): string | null {
+    if (settings.stains === 'off') return null;
+    return settings.stains === 'red' ? BLOOD : LOOKS[fighter.look % LOOKS.length]!.shirt;
   }
-
-  private add(x: number, y: number, color: string, speed: number, angle: number, life: number, size: number, puff: boolean): void {
-    this.particles.push({ x, y, color, size, puff, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, age: 0, life });
-  }
-
-  private moveParticles(dt: number): void {
-    this.particles = this.particles.filter((particle) => {
-      particle.age += dt;
-      particle.x += particle.vx * dt;
-      particle.y += particle.vy * dt;
-      particle.vx *= Math.exp(-dt * 4);
-      particle.vy *= Math.exp(-dt * 4);
-      return particle.age < particle.life;
-    });
-  }
-}
-
-function drawParticle(ctx: Ctx, particle: Particle): void {
-  const left = 1 - particle.age / particle.life;
-  ctx.globalAlpha = particle.puff ? left * 0.6 : left;
-  if (particle.puff) circle(ctx, particle.x, particle.y, particle.size * (1.8 - left), particle.color);
-  else {
-    ctx.fillStyle = particle.color;
-    ctx.fillRect(particle.x - particle.size / 2, particle.y - particle.size / 2, particle.size, particle.size);
-  }
-  ctx.globalAlpha = 1;
 }
 
 function circle(ctx: Ctx, x: number, y: number, radius: number, color: string): void {

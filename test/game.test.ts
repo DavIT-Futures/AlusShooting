@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { canSee, cellCenter, findPath, lightShape, raycast } from '../src/game/geometry.ts';
 import { MAPS, TILE } from '../src/game/maps.ts';
 import { applyRemote, Mirror, Recorder } from '../src/net/mirror.ts';
-import { addHuman, createWorld, handToBot, laserOf, update, type Config, type World } from '../src/game/world.ts';
+import { addHuman, createWorld, handToBot, isVisible, laserOf, update, type Config, type World } from '../src/game/world.ts';
 
 const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5 };
 
@@ -110,7 +110,7 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   for (let i = 0; i < 60 * 30; i++) {
     if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: Math.sin(i / 50), moveY: 0, aim: i / 60, fire: true });
     const own = mirror.world.player?.controls;
-    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true });
+    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] });
     update(host, 1 / 60);
     // Tak jak na łączu: wiadomość to tekst, a stan idzie co trzecią klatkę.
     recorder.note(host.events);
@@ -127,7 +127,7 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   }
   assert.equal(mirror.world.fighters.length, 5);
   assert.equal(mirror.world.player?.name, 'Aluś');
-  assert.ok(biggest < 1000, `${biggest} bajtów`);
+  assert.ok(biggest < 1100, `${biggest} bajtów`);
   assert.ok(shots > 50, `${shots} strzałów`);
   mirror.world.fighters.forEach((copy, i) => {
     const original = host.fighters[i]!;
@@ -151,4 +151,63 @@ test('zepsute wiadomości nie psują gry', () => {
   applyRemote(world.fighters[1]!, { x: NaN, y: 1e9, aim: 'x', fire: 1, reload: null, light: {} } as any);
   run(world, 1);
   assert.ok(world.fighters.every((f) => Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.aim)));
+});
+
+const lane = (y: number, from: number, to: number) => ({ from: { x: from * TILE, y: y * TILE }, to: { x: to * TILE, y: y * TILE } });
+
+function duel(distance: number): { world: World; player: any; enemy: any } {
+  const world = createWorld({ ...base, opponents: 1 });
+  const [player, enemy] = world.fighters as [any, any];
+  enemy.brain = null;
+  const { from, to } = lane(17.5, 3, 3 + distance);
+  Object.assign(player, from);
+  Object.assign(enemy, { ...to, shield: 0 });
+  player.controls.aim = player.aim = 0;
+  return { world, player, enemy };
+}
+
+test('jedno naciśnięcie to jeden strzał, a w środek głowy boli bardziej', () => {
+  const { world, player, enemy } = duel(3);
+  player.controls.pulls = 1;
+  run(world, 1);
+  assert.equal(player.ammo, 23);
+  assert.ok(enemy.hp < 65, `życie ${enemy.hp}`);
+  const side = duel(3);
+  side.player.y += 14;
+  side.player.controls.pulls = 1;
+  run(side.world, 1);
+  assert.equal(side.enemy.hp, 82);
+});
+
+test('granat wybuchowy rani, oślepiający oślepia, a dymny zasłania', () => {
+  const frag = duel(5);
+  frag.player.controls.toss = { kind: 'frag', aim: 0, reach: 5 * TILE };
+  run(frag.world, 2.5);
+  assert.ok(frag.enemy.hp < 60 || !frag.enemy.alive);
+  assert.equal(frag.player.grenades[0], 1);
+
+  const flash = duel(5);
+  flash.player.controls.toss = { kind: 'flash', aim: 0, reach: 4 * TILE };
+  run(flash.world, 1.2);
+  assert.ok(flash.enemy.blind > 0.5);
+
+  const smoke = duel(6);
+  assert.equal(isVisible(smoke.world, smoke.player, smoke.enemy), true);
+  smoke.player.controls.toss = { kind: 'smoke', aim: 0, reach: 3 * TILE };
+  run(smoke.world, 3);
+  assert.equal(isVisible(smoke.world, smoke.player, smoke.enemy), false);
+  run(smoke.world, 9);
+  assert.equal(isVisible(smoke.world, smoke.player, smoke.enemy), true);
+});
+
+test('zgubione wiadomości nie zjadają strzałów z przycisku', () => {
+  const world = createWorld(base, ['Tata', 'Aluś']);
+  const remote = world.fighters[1]!;
+  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, toss: [0, 0, 0] as [number, number, number] };
+  applyRemote(remote, { ...message, pulls: 40 });
+  assert.equal(remote.controls.pulls, 0);
+  applyRemote(remote, { ...message, pulls: 41 });
+  applyRemote(remote, { ...message, pulls: 43 });
+  applyRemote(remote, { ...message, pulls: 43 });
+  assert.equal(remote.controls.pulls, 3);
 });

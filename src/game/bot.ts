@@ -1,12 +1,12 @@
 import { canWalk, cellAt, cellCenter, findPath, wrapAngle } from './geometry.ts';
 import type { Point } from './maps.ts';
-import { areEnemies, FIGHTER_RADIUS, isVisible, MAGAZINE, type Fighter, type World } from './world.ts';
+import { areEnemies, FIGHTER_RADIUS, GRENADES, isVisible, MAGAZINE, type Fighter, type World } from './world.ts';
 
 const SKILL = {
-  /** Czas reakcji (s), błąd celowania (rad), prędkość obrotu (rad/s), strzały w serii i przerwa między seriami (s). */
-  easy: { reaction: 0.75, error: 0.2, turn: 4, burst: 3, pause: 0.9 },
-  normal: { reaction: 0.45, error: 0.11, turn: 6.5, burst: 5, pause: 0.55 },
-  hard: { reaction: 0.22, error: 0.055, turn: 10, burst: 8, pause: 0.3 },
+  /** Czas reakcji (s), błąd celowania (rad), prędkość obrotu (rad/s), strzały w serii, przerwa między seriami (s) i co ile rzuca granat (s). */
+  easy: { reaction: 0.75, error: 0.2, turn: 4, burst: 3, pause: 0.9, toss: 22 },
+  normal: { reaction: 0.45, error: 0.11, turn: 6.5, burst: 5, pause: 0.55, toss: 13 },
+  hard: { reaction: 0.22, error: 0.055, turn: 10, burst: 8, pause: 0.3, toss: 8 },
 };
 
 const SIGHT = 900;
@@ -30,6 +30,7 @@ export interface Brain {
   strafeIn: number;
   shots: number;
   pause: number;
+  tossIn: number;
   stuck: number;
   lastX: number;
   lastY: number;
@@ -52,6 +53,7 @@ export function newBrain(): Brain {
     strafeIn: 0,
     shots: 0,
     pause: 0,
+    tossIn: 4 + Math.random() * 12,
     stuck: 0,
     lastX: 0,
     lastY: 0,
@@ -70,6 +72,16 @@ export function think(world: World, bot: Fighter, brain: Brain, dt: number): voi
     lookAround(world, bot, brain);
   }
   brain.alertFor -= dt;
+  brain.tossIn -= dt;
+  if (bot.blind > 0) {
+    // Oślepiony kręci się w miejscu i strzela na oślep.
+    brain.target = null;
+    controls.aim = bot.aim + Math.sin(world.clock * 7 + bot.id) * 6 * dt;
+    controls.moveX = Math.cos(world.clock * 3 + bot.id) * 0.5;
+    controls.moveY = Math.sin(world.clock * 4 + bot.id) * 0.5;
+    controls.fire = Math.random() < 0.25;
+    return;
+  }
 
   const { target } = brain;
   if (target?.alive) {
@@ -133,6 +145,11 @@ function fight(bot: Fighter, brain: Brain, target: Fighter, skill: (typeof SKILL
       brain.shots = 0;
       brain.pause = skill.pause * (0.6 + Math.random() * 0.8);
     }
+  }
+
+  if (brain.tossIn <= 0 && brain.seen > 0.6 && distance > 190 && distance < 410) {
+    brain.tossIn = skill.toss * (0.6 + Math.random() * 0.8);
+    controls.toss = { kind: GRENADES[Math.floor(Math.random() * GRENADES.length)]!, aim: Math.atan2(dy, dx) + brain.error, reach: distance };
   }
 
   brain.strafeIn -= dt;

@@ -1,8 +1,11 @@
 import { TILE, type GameMap } from '../game/maps.ts';
 import type { World } from '../game/world.ts';
+import { settings } from '../settings.ts';
 import { LOOKS } from './figures.ts';
 
 const PIXELS = 360;
+/** Spłaszczenie mapki w widoku z ukosa. */
+const TILT = 0.62;
 
 /** Mała mapa w rogu: ściany, apteczki, ja, moja drużyna i inni ludzie. Wrogich botów nie zdradza. */
 export class Minimap {
@@ -10,6 +13,8 @@ export class Minimap {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly walls = document.createElement('canvas');
   private map: GameMap | null = null;
+  private iso = false;
+  private scale = 1;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -17,14 +22,18 @@ export class Minimap {
   }
 
   private prepare(map: GameMap): void {
-    if (this.map === map) return;
+    if (this.map === map && this.iso === (settings.view === 'iso')) return;
     this.map = map;
+    this.iso = settings.view === 'iso';
+    // Z ukosa mapka jest obrócona tak samo jak gra.
+    this.scale = PIXELS / (this.iso ? map.width + map.height : map.width);
     for (const canvas of [this.canvas, this.walls]) {
       canvas.width = PIXELS;
-      canvas.height = Math.round((PIXELS * map.height) / map.width);
+      canvas.height = Math.round(this.iso ? PIXELS * TILT : (PIXELS * map.height) / map.width);
     }
     const ctx = this.walls.getContext('2d')!;
-    const size = PIXELS / map.columns;
+    const size = this.scale * TILE;
+    if (this.iso) ctx.setTransform(1, TILT, -1, TILT, map.height * this.scale, 0);
     const colors = { wall: '#8e9ac4', crate: '#9a7440', tree: '#4d8a55', furniture: '#4a5480', water: '#3c86a8' };
     map.block.forEach((block, cell) => {
       ctx.fillStyle = block ? colors[block] : map.indoor[cell] ? 'rgba(36, 44, 82, 0.9)' : 'rgba(20, 26, 52, 0.9)';
@@ -32,25 +41,32 @@ export class Minimap {
     });
   }
 
+  private spot(x: number, y: number): [number, number] {
+    const { scale } = this;
+    return this.iso ? [(x - y + this.map!.height) * scale, (x + y) * TILT * scale] : [x * scale, y * scale];
+  }
+
   draw(world: World): void {
     const { player } = world;
     if (!player) return;
     this.prepare(world.map);
     const { ctx } = this;
-    const scale = PIXELS / (world.map.columns * TILE);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.drawImage(this.walls, 0, 0);
     ctx.fillStyle = '#58e08f';
     for (const medkit of world.medkits) {
       if (medkit.returnIn > 0) continue;
-      ctx.fillRect(medkit.x * scale - 2, medkit.y * scale - 6, 4, 12);
-      ctx.fillRect(medkit.x * scale - 6, medkit.y * scale - 2, 12, 4);
+      const [x, y] = this.spot(medkit.x, medkit.y);
+      ctx.fillRect(x - 2, y - 6, 4, 12);
+      ctx.fillRect(x - 6, y - 2, 12, 4);
     }
     ctx.lineWidth = 4;
     // Ja na końcu, żeby nikt mnie nie zasłaniał.
     for (const fighter of [...world.fighters.filter((one) => one !== player), player]) {
       if (!fighter.alive || (fighter.team !== player.team && !fighter.human)) continue;
-      const [x, y] = [fighter.x * scale, fighter.y * scale];
+      const [x, y] = this.spot(fighter.x, fighter.y);
+      const [aheadX, aheadY] = this.spot(fighter.x + Math.cos(fighter.aim), fighter.y + Math.sin(fighter.aim));
+      const aim = Math.atan2(aheadY - y, aheadX - x);
       const known = fighter === player || fighter.human;
       const color = LOOKS[fighter.look % LOOKS.length]!.shirt;
       // Ja jestem biały z kolorową obwódką, więc od razu widać, który to ja.
@@ -59,9 +75,9 @@ export class Minimap {
       if (known) {
         // Strzałka pokazuje, w którą stronę ktoś patrzy.
         ctx.beginPath();
-        ctx.moveTo(x + Math.cos(fighter.aim) * 25, y + Math.sin(fighter.aim) * 25);
-        ctx.lineTo(x + Math.cos(fighter.aim + 1.2) * 12, y + Math.sin(fighter.aim + 1.2) * 12);
-        ctx.lineTo(x + Math.cos(fighter.aim - 1.2) * 12, y + Math.sin(fighter.aim - 1.2) * 12);
+        ctx.moveTo(x + Math.cos(aim) * 25, y + Math.sin(aim) * 25);
+        ctx.lineTo(x + Math.cos(aim + 1.2) * 12, y + Math.sin(aim + 1.2) * 12);
+        ctx.lineTo(x + Math.cos(aim - 1.2) * 12, y + Math.sin(aim - 1.2) * 12);
         ctx.fill();
       }
       ctx.beginPath();

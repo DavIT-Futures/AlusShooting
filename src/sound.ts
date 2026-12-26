@@ -59,8 +59,23 @@ function noise(seconds: number, volume: number, frequency: number): void {
 /** `near` od 0 do 1: jak blisko gracza powstał dźwięk. */
 export const sound = {
   shot(near: number): void {
-    noise(0.16, 0.38 * near, 900 + 2200 * near);
-    tone(210, 55, 0.1, 'square', 0.12 * near);
+    // Krótki trzask, uderzenie i echo. Każdy strzał brzmi odrobinę inaczej.
+    const pitch = 0.92 + Math.random() * 0.16;
+    noise(0.05, 0.42 * near, 6500 * near + 800);
+    noise(0.24, 0.3 * near, (700 + 1200 * near) * pitch);
+    tone(190 * pitch, 42, 0.12, 'triangle', 0.4 * near);
+  },
+  head: () => {
+    tone(1500, 1500, 0.06, 'square', 0.09);
+    tone(2250, 2100, 0.16, 'triangle', 0.22, 0.05);
+  },
+  toss: () => noise(0.12, 0.16, 1400),
+  /** `kind`: 0 wybuchowy, 1 dymny, 2 oślepiający. */
+  blast(kind: number, near: number): void {
+    if (kind === 1) return noise(0.45, 0.35 * near, 2600);
+    noise(kind === 0 ? 0.5 : 0.3, 0.9 * near, kind === 0 ? 500 + 900 * near : 5000);
+    tone(kind === 0 ? 110 : 320, kind === 0 ? 26 : 60, kind === 0 ? 0.7 : 0.25, 'triangle', 0.8 * near);
+    if (kind === 2) tone(3100, 2900, 1.6, 'sine', 0.09 * near, 0.1);
   },
   hit: () => tone(1150, 900, 0.05, 'square', 0.09),
   hurt: () => tone(190, 70, 0.16, 'sawtooth', 0.16),

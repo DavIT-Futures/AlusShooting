@@ -1,6 +1,12 @@
-import { areEnemies, MAGAZINE, MAX_HP, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { areEnemies, GRENADES, type GrenadeKind, MAGAZINE, MAX_HP, type Fighter, type World, type WorldEvent } from './game/world.ts';
 import { t } from './language.ts';
 import { LOOKS } from './view/figures.ts';
+
+const KIND_NAMES = {
+  frag: { pl: 'Wybuchowy', en: 'Explosive' },
+  smoke: { pl: 'Dymny', en: 'Smoke' },
+  flash: { pl: 'Oślepiający', en: 'Flash' },
+};
 
 const FEED_SIZE = 4;
 const FEED_TIME = 4000;
@@ -15,6 +21,9 @@ export class Hud {
   private readonly feed: HTMLElement;
   private readonly notice: HTMLElement;
   private readonly light: HTMLElement;
+  private readonly grenade: HTMLElement;
+  private readonly grenadesLeft: HTMLElement;
+  private readonly kindName: HTMLElement;
   private noticeUntil = 0;
   private shown = new Map<HTMLElement, string>();
 
@@ -28,6 +37,9 @@ export class Hud {
     this.feed = find('.feed');
     this.notice = find('.notice');
     this.light = find('.light');
+    this.grenade = find('.grenade');
+    this.grenadesLeft = find('.grenade b');
+    this.kindName = find('.kind');
   }
 
   start(): void {
@@ -36,15 +48,22 @@ export class Hud {
     this.shown.clear();
     this.root.querySelector('.light')!.ariaLabel = t({ pl: 'Latarka', en: 'Flashlight' });
     this.root.querySelector('.reload')!.ariaLabel = t({ pl: 'Przeładuj', en: 'Reload' });
+    this.root.querySelector('.trigger')!.ariaLabel = t({ pl: 'Strzał', en: 'Shoot' });
+    this.grenade.ariaLabel = t({ pl: 'Rzuć granat', en: 'Throw a grenade' });
     this.root.querySelector('.pause')!.ariaLabel = t({ pl: 'Pauza', en: 'Pause' });
   }
 
-  update(world: World, player: Fighter): void {
+  update(world: World, player: Fighter, kind: GrenadeKind): void {
     const hp = Math.max(0, Math.ceil(player.hp));
     this.bar.style.scale = `${hp / MAX_HP} 1`;
     this.root.classList.toggle('weak', player.alive && hp <= 35);
     this.write(this.hp, String(hp));
     this.write(this.ammo, player.reloading > 0 ? t({ pl: 'Przeładowanie…', en: 'Reloading…' }) : `${player.ammo} / ${MAGAZINE}`);
+    const left = player.grenades[GRENADES.indexOf(kind)] ?? 0;
+    this.write(this.grenadesLeft, String(left));
+    this.write(this.kindName, t(KIND_NAMES[kind]));
+    this.grenade.dataset.kind = kind;
+    this.grenade.classList.toggle('empty', left === 0);
     this.light.classList.toggle('on', player.light);
     this.write(this.score, scoreLine(world, player));
     if (!player.alive && !world.over) {
@@ -59,7 +78,7 @@ export class Hud {
     if (event.type === 'wave') this.say(t({ pl: `Fala ${event.number}`, en: `Wave ${event.number}` }));
     if (event.type !== 'out') return;
     const item = document.createElement('li');
-    item.append(nameTag(event.by, player), ' ▸ ', nameTag(event.target, player));
+    item.append(nameTag(event.by, player), event.head ? t({ pl: ' ▸ w głowę ▸ ', en: ' ▸ headshot ▸ ' }) : ' ▸ ', nameTag(event.target, player));
     if (event.by === player || event.target === player) item.className = 'mine';
     this.feed.append(item);
     while (this.feed.childElementCount > FEED_SIZE) this.feed.firstElementChild!.remove();

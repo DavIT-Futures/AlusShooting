@@ -3,7 +3,7 @@ import '@fontsource/rubik/500.css';
 import '@fontsource/rubik/700.css';
 import './style.css';
 import { SystemBars } from '@capacitor/core';
-import { addHuman, createWorld, handToBot, update, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { addHuman, createWorld, GRENADES, handToBot, update, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
 import { MAPS } from './game/maps.ts';
 import { Hud } from './hud.ts';
 import { Input } from './input.ts';
@@ -39,9 +39,13 @@ let recorder = new Recorder(0);
 let gameNumber = Math.floor(Math.random() * 1e6);
 /** Ile razy jeszcze powtórzyć prośbę o przeładowanie, bo pojedyncza wiadomość może zginąć. */
 let reloadRepeats = 0;
+/** Strzały z przycisku i rzuty, które drugi telefon zgłasza pierwszemu. */
+let pulls = 0;
+let tosses = 0;
+let lastToss: RemoteControls['toss'] = [0, 0, 0];
 
 const menu = new Menu(find('#menu'), { play, resume, quit, hostGame, joinGame, leave, planChanged: () => host?.sendRoom() });
-const input = new Input(find('#hud'), find('.stick.move'), find('.stick.aim'), { light: toggleLight, pause: togglePause });
+const input = new Input(find('#hud'), { light: toggleLight, pause: togglePause });
 
 /** W tle menu na losowej mapie grają same boty. */
 function demo(): World {
@@ -66,6 +70,7 @@ function showGame(): void {
   // Klawiatura przy wpisywaniu kodu przywraca paski systemu, więc chowa je znowu.
   SystemBars.hide().catch(() => {});
   hud.start();
+  document.body.classList.toggle('button-fire', settings.fire === 'button');
   hud.root.hidden = false;
   menu.close();
 }
@@ -172,11 +177,12 @@ function pause(): void {
   if (!world.player || paused || world.over) return;
   paused = true;
   input.clear();
-  world.player.controls = { ...world.player.controls, moveX: 0, moveY: 0, fire: false };
+  world.player.controls = { ...world.player.controls, moveX: 0, moveY: 0, fire: false, pulls: 0, toss: null };
   menu.pause(host !== null || guest !== null, host, (host ?? guest)?.describe());
 }
 
 function resume(): void {
+  document.body.classList.toggle('button-fire', settings.fire === 'button');
   paused = false;
   menu.close();
 }
@@ -201,6 +207,7 @@ function press(selector: string, action: () => void): void {
 }
 press('.round.light', toggleLight);
 press('.round.reload', () => input.reload());
+press('.round.kind', () => input.nextKind());
 press('.round.pause', togglePause);
 
 document.addEventListener('visibilitychange', () => {
@@ -229,11 +236,17 @@ function playSound(event: WorldEvent, player: Fighter): void {
     }
     case 'hit':
       if (event.target === player) sound.hurt();
-      else if (event.by === player) sound.hit();
+      else if (event.by === player) event.head ? sound.head() : sound.hit();
       break;
     case 'out':
       if (event.target === player) sound.down();
       else if (event.by === player) sound.out();
+      break;
+    case 'toss':
+      if (event.by === player) sound.toss();
+      break;
+    case 'blast':
+      sound.blast(event.kind, Math.max(0, 1 - Math.hypot(event.x - player.x, event.y - player.y) / 1500));
       break;
     case 'reload':
       if (event.by === player) sound.reload();
@@ -262,7 +275,7 @@ function exchange(dt: number): void {
   sendIn = SEND_EVERY;
   if (guest && player) {
     const { moveX, moveY, aim, fire } = player.controls;
-    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light };
+    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, toss: lastToss };
     guest.sendControls(controls);
   }
   if (host && player && host.guests.length > 0) host.sendState(recorder.take(world));
@@ -270,7 +283,19 @@ function exchange(dt: number): void {
 
 function step(dt: number): void {
   if (!paused || host || guest) {
-    if (world.player?.alive && !paused) input.apply(world, world.player, (x, y) => renderer.toWorld(x, y));
+    if (world.player?.alive && !paused) {
+      const { controls } = world.player;
+      const waiting = controls.pulls;
+      input.apply(world, world.player, renderer, dt);
+      if (guest) {
+        pulls += controls.pulls - waiting;
+        if (controls.toss) {
+          tosses++;
+          lastToss = [GRENADES.indexOf(controls.toss.kind), controls.toss.aim, controls.toss.reach];
+        }
+      }
+    } else input.clear();
+    renderer.toss = input.preview;
     if (mirror) mirror.update(dt);
     else update(world, dt);
     const { player } = world;
@@ -287,7 +312,7 @@ function step(dt: number): void {
       playSound(event, player);
     }
     world.events.length = 0;
-    if (player) hud.update(world, player);
+    if (player) hud.update(world, player, input.kind);
     minimap.draw(world);
     if (mirror && mirror.silence > 2 && !world.over) hud.say(t({ pl: 'Czekam na drugi telefon…', en: 'Waiting for the other phone…' }), guest?.describe());
   }
@@ -335,4 +360,4 @@ requestAnimationFrame((now) => {
 });
 watchForUpdates((found) => menu.offerUpdate(found));
 
-if (import.meta.env.DEV) Object.assign(window, { game: { get world() { return world; }, get host() { return host; }, step, renderer, menu } });
+if (import.meta.env.DEV) Object.assign(window, { game: { input, get world() { return world; }, get host() { return host; }, step, renderer, menu } });

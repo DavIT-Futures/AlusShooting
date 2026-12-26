@@ -19,10 +19,10 @@ npm run dev
 ## Gdzie co jest
 
 - `src/game/maps.ts`: mapy narysowane znakami. Nowa mapa to kolejny wpis na liście.
-- `src/game/world.ts`: zasady gry: ruch, strzały, tryby, fale i apteczki.
+- `src/game/world.ts`: zasady gry: ruch, strzały, granaty, tryby, fale i apteczki.
 - `src/game/bot.ts`: zachowanie botów i poziomy trudności.
 - `src/game/geometry.ts`: promienie, kształt światła i szukanie drogi.
-- `src/view/`: rysowanie map, postaci, światła i lasera.
+- `src/view/`: rysowanie. `projection.ts` przelicza miejsca na mapie na ekran w obu widokach, a `blocks.ts` rysuje ściany w widoku z ukosa.
 - `src/input.ts`: gałki dotykowe, klawiatura i mysz.
 - `src/net/room.ts`: łączenie telefonów kodem gry ([PeerJS](https://peerjs.com), WebRTC). Po zmianie wiadomości zwiększ `PROTOCOL`.
 - `src/net/link.ts` i `src/net/relay.ts`: dwie drogi między telefonami naraz. Gdy bezpośrednia ucichnie, dane idą zaszyfrowane przez publiczne serwery MQTT (EMQX i HiveMQ).

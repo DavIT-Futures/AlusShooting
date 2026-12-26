@@ -5,7 +5,7 @@ import { nameOf } from './hud.ts';
 import { t, type Words } from './language.ts';
 import { PROJECT_URL } from './links.ts';
 import { cleanName, RoomFailure, type HostRoom } from './net/room.ts';
-import { change, settings, type Difficulty, type FireMode, type ModeId, type TimeOfDay } from './settings.ts';
+import { change, settings, type Difficulty, type FireMode, type ModeId, type Stains, type TimeOfDay, type ViewMode } from './settings.ts';
 import { sound } from './sound.ts';
 import type { Update } from './updates.ts';
 import { LOOKS } from './view/figures.ts';
@@ -218,9 +218,20 @@ export class Menu {
     choices.append(
       choice<FireMode>(
         t({ pl: 'Strzelanie', en: 'Shooting' }),
-        [['edge', t({ pl: 'Czerwona gałka do końca', en: 'Red stick to the edge' })], ['auto', t({ pl: 'Samo, gdy laser trafi we wroga', en: 'Automatic when the laser is on an enemy' })]],
+        [
+          ['edge', t({ pl: 'Gałka: seria', en: 'Stick: burst' })],
+          ['button', t({ pl: 'Przycisk: 1 kula', en: 'Button: 1 bullet' })],
+          ['auto', t({ pl: 'Samo na wrogu', en: 'Automatic on enemy' })],
+        ],
         settings.fire,
         (fire) => change({ fire }),
+      ),
+      choice<ViewMode>(t({ pl: 'Widok', en: 'View' }), [['iso', t({ pl: 'Z ukosa (3D)', en: 'Angled (3D)' })], ['top', t({ pl: 'Prosto z góry', en: 'Straight down' })]], settings.view, (view) => change({ view })),
+      choice<Stains>(
+        t({ pl: 'Plamy', en: 'Stains' }),
+        [['red', t({ pl: 'Czerwone', en: 'Red' })], ['paint', t({ pl: 'Kolorowa farba', en: 'Colored paint' })], ['off', t({ pl: 'Bez plam', en: 'None' })]],
+        settings.stains,
+        (stains) => change({ stains }),
       ),
       choice<string>(t({ pl: 'Dźwięk', en: 'Sound' }), [['on', t({ pl: 'Włączony', en: 'On' })], ['off', t({ pl: 'Wyłączony', en: 'Off' })]], settings.sound ? 'on' : 'off', (value) =>
         change({ sound: value === 'on' }),
@@ -233,8 +244,8 @@ export class Menu {
     );
     const help = element('p', 'about');
     help.textContent = t({
-      pl: 'Lewe kółko: chodzenie. Czerwone kółko: celowanie laserem. Na komputerze: WASD, mysz, F latarka, R przeładowanie.',
-      en: 'Left circle: walk. Red circle: aim the laser. On a computer: WASD, mouse, F flashlight, R reload.',
+      pl: 'Lewe kółko: chodzenie. Czerwone kółko: celowanie, a mocno wychylone strzela. Granat: dotknij, żeby rzucić, albo przeciągnij, żeby wycelować. Na komputerze: WASD, mysz, G granat, Q zmiana granatu, F latarka, R przeładowanie.',
+      en: 'Left circle: walk. Red circle: aim, and push it far to shoot. Grenade: tap to throw, or drag to aim. On a computer: WASD, mouse, G grenade, Q switch grenade, F flashlight, R reload.',
     });
     this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
   }
