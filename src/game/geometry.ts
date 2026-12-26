@@ -139,6 +139,7 @@ export function breakCell(map: GameMap, cell: number): Block | null {
   map.block[cell] = null;
   map.solid[cell] = map.opaque[cell] = false;
   map.broken.set(cell, block);
+  map.cracks.delete(cell);
   cornersOf.delete(map);
   return block;
 }

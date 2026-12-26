@@ -1,7 +1,7 @@
-import type { Difficulty, ModeId, TimeOfDay } from '../settings.ts';
+import type { Difficulty, ModeId, RoundLength, TimeOfDay } from '../settings.ts';
 import { newBrain, think, type Brain } from './bot.ts';
 import { breakCell, canSee, cellAt, cellCenter, distanceToSegment, pushOut, raycast, rayCircle, wrapAngle } from './geometry.ts';
-import { gunOf, type Gun } from './guns.ts';
+import { gunCode, gunOf, type Gun, type GunId } from './guns.ts';
 import { copyMap, mapById, TILE, type Block, type GameMap, type Point } from './maps.ts';
 
 export const FIGHTER_RADIUS = 20;
@@ -15,8 +15,19 @@ const WALK_SPEED = 225;
 const BULLET_SPEED = 1500;
 /** Słabsi przeciwnicy zadają też mniejsze obrażenia, żeby gracz miał czas zareagować. */
 const BOT_POWER = { easy: 0.35, normal: 0.55, hard: 0.8 };
-/** Bronie botów, od początku listy `GUNS`. Pistolet jest częstszy. */
-const BOT_GUNS = { easy: [0, 0, 0, 1, 2], normal: [0, 0, 1, 2, 3, 4], hard: [0, 1, 2, 3, 4, 5, 6] };
+const BOT_GUNS: Record<Difficulty, GunId[]> = {
+  easy: ['pistol', 'pistol', 'pistol', 'revolver', 'burst', 'smg'],
+  normal: ['pistol', 'pistol', 'revolver', 'burst', 'smg', 'shotgun', 'rifle'],
+  hard: ['revolver', 'magnum', 'smg', 'shotgun', 'auto', 'rifle', 'rifle', 'marksman', 'sniper', 'heavy'],
+};
+/** Ile obrażeń wytrzyma ściana i skrzynia. Karabin potrzebuje na ścianę półtora magazynka. */
+const STRENGTH: Partial<Record<Block, number>> = { wall: 900, crate: 420 };
+/** Jak długo trwa mecz: do ilu trafionych, ile sekund i ile żyć w Przetrwaniu. */
+export const ROUNDS = {
+  short: { goal: 15, time: 240, teamGoal: 25, teamTime: 300, lives: 3 },
+  normal: { goal: 30, time: 480, teamGoal: 50, teamTime: 600, lives: 5 },
+  long: { goal: 50, time: 900, teamGoal: 80, teamTime: 1080, lives: 8 },
+};
 /** Pocisk, który przejdzie tak blisko środka ludzika, trafia w głowę. */
 const HEAD_RADIUS = 6;
 const COOLING = 2;
@@ -36,6 +47,9 @@ export const BLAST_REACH = 170;
 const BLAST_DAMAGE = 115;
 /** Tak blisko wybuchu ściana, skrzynia albo mebel się rozwala. */
 const BREAK_REACH = 75;
+/** Trochę dalej ściany tylko pękają. */
+const CRACK_REACH = 120;
+const CRACK_POWER = 380;
 const FLASH_REACH = 430;
 export const SMOKE_REACH = 130;
 export const SMOKE_TIME = 9;
@@ -70,6 +84,7 @@ export interface Config {
   mode: ModeId;
   difficulty: Difficulty;
   opponents: number;
+  length: RoundLength;
 }
 
 /** Co postać chce teraz zrobić. Ustawia to gracz albo bot. */
@@ -143,7 +158,8 @@ export interface Medkit extends Point {
 export type WorldEvent =
   | { type: 'shot'; by: Fighter; x: number; y: number; dx: number; dy: number }
   | { type: 'reload'; by: Fighter }
-  | { type: 'wall'; x: number; y: number; dx: number; dy: number }
+  /** `power` to siła, z jaką kula uderzyła w pole `cell`. */
+  | { type: 'wall'; x: number; y: number; dx: number; dy: number; cell: number; power: number }
   | { type: 'hit'; target: Fighter; by: Fighter; x: number; y: number; head: number }
   | { type: 'out'; target: Fighter; by: Fighter; head: number }
   | { type: 'toss'; by: Fighter }
@@ -187,6 +203,7 @@ const NAMES = ['Kefir', 'Pestka', 'Bigos', 'Żbik', 'Kluska', 'Turbo', 'Ogórek'
 
 /** `humans` to imiona ludzi, a pierwszy z nich gra przy tym telefonie. Bez nich grają same boty, na przykład w tle menu. */
 export function createWorld(config: Config, humans: string[] = ['']): World {
+  const round = ROUNDS[config.length] ?? ROUNDS.normal;
   const map = copyMap(mapById(config.map));
   const world: World = {
     map,
@@ -200,12 +217,12 @@ export function createWorld(config: Config, humans: string[] = ['']): World {
     smokes: [],
     events: [],
     clock: 0,
-    timeLeft: config.mode === 'team' ? 300 : config.mode === 'deathmatch' ? 240 : Infinity,
-    goal: config.mode === 'team' ? 25 : 15,
+    timeLeft: config.mode === 'team' ? round.teamTime : config.mode === 'deathmatch' ? round.time : Infinity,
+    goal: config.mode === 'team' ? round.teamGoal : round.goal,
     teamScore: [0, 0],
     wave: 0,
     nextWaveIn: 2.5,
-    lives: 3,
+    lives: round.lives,
     over: false,
   };
   for (const name of humans) addHuman(world, name);
@@ -266,7 +283,7 @@ export function equip(fighter: Fighter, code: number): void {
 
 function randomGun(world: World): Gun {
   const choice = BOT_GUNS[world.config.difficulty];
-  return gunOf(choice[Math.floor(Math.random() * choice.length)]! * 16);
+  return gunOf(gunCode(choice[Math.floor(Math.random() * choice.length)]!));
 }
 
 export function createFighter(world: World, identity: Identity): Fighter {
@@ -560,11 +577,13 @@ function explode(world: World, grenade: Grenade): void {
 
 function breakAround(world: World, x: number, y: number): void {
   const { map } = world;
-  for (let row = Math.floor((y - BREAK_REACH) / TILE); row * TILE < y + BREAK_REACH; row++) {
-    for (let column = Math.floor((x - BREAK_REACH) / TILE); column * TILE < x + BREAK_REACH; column++) {
+  for (let row = Math.floor((y - CRACK_REACH) / TILE); row * TILE < y + CRACK_REACH; row++) {
+    for (let column = Math.floor((x - CRACK_REACH) / TILE); column * TILE < x + CRACK_REACH; column++) {
       const dx = x - Math.max(column * TILE, Math.min(x, (column + 1) * TILE));
       const dy = y - Math.max(row * TILE, Math.min(y, (row + 1) * TILE));
-      if (Math.hypot(dx, dy) < BREAK_REACH) crumble(world, row * map.columns + column);
+      const cell = row * map.columns + column;
+      if (Math.hypot(dx, dy) < BREAK_REACH) crumble(world, cell);
+      else if (map.solid[cell]) damageWall(world, cell, CRACK_POWER);
     }
   }
 }
@@ -602,12 +621,29 @@ export function settle(world: World, fighter: Fighter): void {
 }
 
 function moveBullets(world: World, dt: number): void {
-  for (const { bullet, target } of flyBullets(world, dt)) hit(world, bullet, target);
+  const { hits, walls } = flyBullets(world, dt);
+  for (const { bullet, target } of hits) hit(world, bullet, target);
+  for (const { cell, power } of walls) damageWall(world, cell, power);
 }
 
-/** Przesuwa pociski i zwraca te, które kogoś trafiły. */
-export function flyBullets(world: World, dt: number): { bullet: Bullet; target: Fighter }[] {
+/** Ściana pęka od każdego trafienia, a w końcu się rozsypuje. */
+function damageWall(world: World, cell: number, power: number): void {
+  const { map } = world;
+  const strength = STRENGTH[map.block[cell]!];
+  if (!strength) return;
+  const damage = (map.cracks.get(cell) ?? 0) + power / strength;
+  if (damage >= 1) {
+    crumble(world, cell);
+    if (!map.solid[cell]) return;
+  }
+  map.cracks.delete(cell);
+  map.cracks.set(cell, Math.min(1, damage));
+}
+
+/** Przesuwa pociski i zwraca te, które kogoś trafiły, oraz trafione ściany. */
+export function flyBullets(world: World, dt: number): { hits: { bullet: Bullet; target: Fighter }[]; walls: { cell: number; power: number }[] } {
   const hits: { bullet: Bullet; target: Fighter }[] = [];
+  const walls: { cell: number; power: number }[] = [];
   world.bullets = world.bullets.filter((bullet) => {
     const step = Math.min(BULLET_SPEED * dt, bullet.left);
     const wall = raycast(world.map, bullet.x, bullet.y, bullet.dx, bullet.dy, step);
@@ -630,12 +666,16 @@ export function flyBullets(world: World, dt: number): { bullet: Bullet; target: 
       return false;
     }
     if (wall < step) {
-      world.events.push({ type: 'wall', x: bullet.x, y: bullet.y, dx: bullet.dx, dy: bullet.dy });
+      const { gun, power: skill } = bullet.owner;
+      const cell = cellAt(world.map, bullet.x + bullet.dx * 2, bullet.y + bullet.dy * 2);
+      const power = gun.damage * gun.bite * skill;
+      walls.push({ cell, power });
+      world.events.push({ type: 'wall', x: bullet.x, y: bullet.y, dx: bullet.dx, dy: bullet.dy, cell, power });
       return false;
     }
     return bullet.left > 0;
   });
-  return hits;
+  return { hits, walls };
 }
 
 function hit(world: World, bullet: Bullet, target: Fighter): void {

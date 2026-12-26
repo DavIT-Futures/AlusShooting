@@ -18,11 +18,12 @@ import {
 } from '../game/world.ts';
 import { t } from '../language.ts';
 import { settings } from '../settings.ts';
-import { drawSolid, solidsOf, type Solid } from './blocks.ts';
+import { damageLevel, drawSolid, solidsOf, type Hole, type Solid } from './blocks.ts';
 import { Effects, GUN_HEIGHT, softSprite } from './effects.ts';
 import { drawFighter, drawTallFighter, LOOKS } from './figures.ts';
 import { Shade, type Light } from './lights.ts';
-import { BLOCK_COLORS, drawMap, repaintMap } from './mapArt.ts';
+import { drawMap, repaintMap } from './mapArt.ts';
+import { chipColors, crackSprite, holeSprite } from './textures.ts';
 import { Projection } from './projection.ts';
 
 type Ctx = CanvasRenderingContext2D;
@@ -54,6 +55,10 @@ export class Renderer {
   private lamps: Lamp[] = [];
   private roofs = new Path2D();
   private drawnBroken = 0;
+  /** Ślady po kulach na bokach ścian: numer pola * 2, a dla boku od strony +x jeszcze + 1. */
+  private readonly holes = new Map<number, Hole[]>();
+  /** Te same ślady na planie, dla widoku prosto z góry. */
+  private marks: (Point & { cell: number; variant: number })[] = [];
   private solids: Solid[] = [];
   private shade: Shade | null = null;
   private lights: Light[] = [];
@@ -130,6 +135,8 @@ export class Renderer {
     this.view.cameraX = focus.x;
     this.view.cameraY = focus.y;
     this.effects.clear();
+    this.holes.clear();
+    this.marks = [];
     this.toss = null;
     this.shake = 0;
   }
@@ -175,6 +182,7 @@ export class Renderer {
       this.effects.drawMatte(ctx, view, (x, y) => this.shade!.at(x, y));
       for (const smoke of world.smokes) this.drawSmoke(world, smoke, this.shade!.at(smoke.x, smoke.y));
     } else {
+      this.drawWallDamage(world.map);
       this.drawMedkits(world);
       for (const fighter of this.visible) {
         view.floor(ctx);
@@ -246,6 +254,43 @@ export class Renderer {
     this.shade!.begin(night, this.lights, night || !viewer?.alive ? null : viewer);
   }
 
+  /** Dziury i pęknięcia w widoku prosto z góry. */
+  private drawWallDamage(map: GameMap): void {
+    const { ctx, view } = this;
+    view.floor(ctx);
+    for (const cell of map.cracks.keys()) {
+      const level = damageLevel(map, cell);
+      const { x, y } = cellCenter(map, cell);
+      if (level < 2 || !view.sees({ x, y }, TILE)) continue;
+      ctx.globalAlpha = 0.35 + level * 0.07;
+      ctx.drawImage(crackSprite(level), x - TILE / 2, y - TILE / 2, TILE, TILE);
+    }
+    ctx.globalAlpha = 1;
+    for (const { x, y, cell, variant } of this.marks) {
+      if (map.solid[cell] && view.sees({ x, y }, 20)) ctx.drawImage(holeSprite(map, map.block[cell]!, variant), x - 5, y - 5, 10, 10);
+    }
+  }
+
+  /** Zapamiętuje dziurę tam, gdzie kula weszła w ścianę. */
+  private addHole(cell: number, x: number, y: number, dx: number, dy: number): void {
+    const map = this.map!;
+    const block = map.block[cell];
+    if (block !== 'wall' && block !== 'crate') return;
+    const variant = Math.floor(Math.random() * 5);
+    this.marks.push({ x: x + dx * 3, y: y + dy * 3, cell, variant });
+    if (this.marks.length > 160) this.marks.shift();
+    const inX = x - (cell % map.columns) * TILE;
+    const inY = y - Math.floor(cell / map.columns) * TILE;
+    const right = Math.min(inX, TILE - inX) < Math.min(inY, TILE - inY);
+    const key = cell * 2 + (right ? 1 : 0);
+    // Bok odwrócony od patrzącego i tak jest niewidoczny.
+    if (right ? dx > 0 : dy > 0) return;
+    const list = this.holes.get(key) ?? [];
+    list.push({ u: right ? TILE - inY : inX, v: 26 + (Math.random() - 0.5) * 20, variant });
+    if (list.length > 14) list.shift();
+    this.holes.set(key, list);
+  }
+
   /** Widok z ukosa: ściany, przedmioty i postacie od najdalszych do najbliższych. */
   private drawStanding(world: World, viewer: Fighter | null): void {
     const { ctx, view } = this;
@@ -263,7 +308,7 @@ export class Renderer {
           const spot = view.point(middle.x, middle.y);
           const hides = people.some((one) => one.depth < depth && Math.abs(one.at.x - spot.x) < 58 && one.at.y > spot.y - solid.height - 34 && one.at.y < spot.y + 34);
           ctx.globalAlpha = hides ? 0.38 : 1;
-          drawSolid(ctx, view, shade, solid);
+          drawSolid(ctx, view, shade, world.map, solid, this.holes, hides);
           ctx.globalAlpha = 1;
         },
       });
@@ -514,7 +559,8 @@ export class Renderer {
         if (event.by === viewer) this.shake = Math.max(this.shake, 3.5 * event.by.gun.flash);
         break;
       case 'wall':
-        effects.wall(event.x, event.y, Math.atan2(-event.dy, -event.dx));
+        effects.wall(event.x, event.y, Math.atan2(-event.dy, -event.dx), event.power, chipColors(this.map!, this.map!.block[event.cell] ?? 'wall'));
+        this.addHole(event.cell, event.x, event.y, event.dx, event.dy);
         break;
       case 'hit': {
         const { target, by, x, y } = event;
@@ -537,7 +583,9 @@ export class Renderer {
       }
       case 'crumble': {
         const { x, y } = cellCenter(this.map!, event.cell);
-        effects.crumble(x, y, BLOCK_COLORS[event.block] ?? this.map!.wall);
+        effects.crumble(x, y, chipColors(this.map!, event.block));
+        this.holes.delete(event.cell * 2);
+        this.holes.delete(event.cell * 2 + 1);
         break;
       }
       case 'heal':

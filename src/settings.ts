@@ -4,6 +4,7 @@ import { gunCode, type GunId, type ModId } from './game/guns.ts';
 export type TimeOfDay = 'day' | 'night';
 export type ModeId = 'deathmatch' | 'team' | 'survival';
 export type Difficulty = 'easy' | 'normal' | 'hard';
+export type RoundLength = 'short' | 'normal' | 'long';
 /**
  * `edge`: strzela, gdy czerwona gałka jest mocno wychylona. `button`: jedno naciśnięcie przycisku to jeden strzał.
  * `auto`: strzela sam, gdy laser trafi we wroga.
@@ -33,6 +34,7 @@ export interface Settings {
   mode: ModeId;
   difficulty: Difficulty;
   opponents: number;
+  length: RoundLength;
   /** Najdalsza fala w trybie Przetrwanie, osobno dla każdej mapy. */
   bestWave: Record<string, number>;
   money: number;
@@ -54,6 +56,7 @@ const defaults: Settings = {
   mode: 'deathmatch',
   difficulty: 'easy',
   opponents: 3,
+  length: 'normal',
   bestWave: {},
   money: 0,
   gun: 'pistol',

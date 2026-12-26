@@ -71,19 +71,21 @@ export interface Snapshot {
   smokes: [number, number, number][];
   /** Rozwalone pola: ostatnie i po kolei kilka starszych, więc po chwili każdy telefon zna wszystkie. */
   broken: number[];
+  /** Uszkodzone pola: numer * 10 + stopień od 0 do 9, też po kilka naraz. */
+  cracks: number[];
   events: FlatEvent[];
 }
 
 const FIGHTER_KEYS = ['by', 'target', 'who'];
-const NEWEST_BROKEN = 6;
-const OLDER_BROKEN = 6;
+const NEWEST = 5;
+const OLDER = 5;
 const round = (value: number, digits: number) => Number(value.toFixed(digits));
 
 /** Pakuje kolejne stany gry na pierwszym telefonie. */
 export class Recorder {
   private readonly game: number;
   private nextEvent = 1;
-  private olderFrom = 0;
+  private readonly turns = { broken: 0, cracks: 0 };
   private readonly recent: FlatEvent[][] = [[]];
 
   constructor(game: number) {
@@ -104,12 +106,12 @@ export class Recorder {
     }
   }
 
-  private broken(world: World): number[] {
-    const all = [...world.map.broken.keys()];
-    const older = all.slice(0, -NEWEST_BROKEN);
-    if (this.olderFrom >= older.length) this.olderFrom = 0;
-    this.olderFrom += OLDER_BROKEN;
-    return [...all.slice(-NEWEST_BROKEN), ...older.slice(this.olderFrom - OLDER_BROKEN, this.olderFrom)];
+  /** Kilka najnowszych pozycji z listy i po kolei kilka starszych. */
+  private some(all: number[], turn: 'broken' | 'cracks'): number[] {
+    const older = all.slice(0, -NEWEST);
+    const from = this.turns[turn] >= older.length ? 0 : this.turns[turn];
+    this.turns[turn] = from + OLDER;
+    return [...all.slice(-NEWEST), ...older.slice(from, from + OLDER)];
   }
 
   take(world: World): Snapshot {
@@ -131,7 +133,8 @@ export class Recorder {
       medkits: world.medkits.map((medkit) => (medkit.returnIn > 0 ? 0 : 1)),
       grenades: world.grenades.map((g) => [g.id, GRENADES.indexOf(g.kind), round(g.x, 0), round(g.y, 0), round(g.z, 0)]),
       smokes: world.smokes.map((smoke) => [round(smoke.x, 0), round(smoke.y, 0), Math.ceil(smoke.left * 10)]),
-      broken: this.broken(world),
+      broken: this.some([...world.map.broken.keys()], 'broken'),
+      cracks: this.some([...world.map.cracks].map(([cell, damage]) => cell * 10 + Math.min(9, Math.floor(damage * 10))), 'cracks'),
       events: this.recent.flat(),
     };
     this.recent.push([]);
@@ -238,6 +241,10 @@ export class Mirror {
     world.smokes = to.smokes.map(([x, y, left]) => ({ x, y, left: left / 10 }));
 
     for (const cell of to.broken) crumble(world, cell);
+    for (const crack of to.cracks) {
+      const cell = Math.floor(crack / 10);
+      if (world.map.solid[cell]) world.map.cracks.set(cell, (crack % 10) / 10 + 0.05);
+    }
 
     const known = new Map(world.fighters.map((fighter) => [fighter.id, fighter]));
     const before = new Map(from.fighters.map((row) => [row[0], row]));

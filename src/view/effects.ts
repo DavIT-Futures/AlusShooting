@@ -5,7 +5,7 @@ import type { Projection } from './projection.ts';
 type Ctx = CanvasRenderingContext2D;
 
 const MOST_PARTICLES = 420;
-const MOST_STAINS = 80;
+const MOST_STAINS = 130;
 const STAIN_SIZE = 128;
 /** Na tej wysokości jest lufa, laser i lecący pocisk. */
 export const GUN_HEIGHT = 22;
@@ -78,6 +78,27 @@ function stainSprites(color: string): HTMLCanvasElement[] {
   return list;
 }
 
+const chips = new Map<string, HTMLCanvasElement>();
+
+/** Drobny gruz na podłodze. */
+function chipSprite(outside: string, inside: string): HTMLCanvasElement {
+  let canvas = chips.get(outside);
+  if (canvas) return canvas;
+  canvas = document.createElement('canvas');
+  canvas.width = canvas.height = STAIN_SIZE / 2;
+  const ctx = canvas.getContext('2d')!;
+  const random = randomFor(41);
+  for (let i = 0; i < 22; i++) {
+    const [x, y, size] = [8 + random() * 48, 8 + random() * 48, 2 + random() * 6];
+    ctx.fillStyle = 'rgba(15, 10, 20, 0.5)';
+    ctx.fillRect(x + 1.5, y + 2, size, size * 0.8);
+    ctx.fillStyle = i % 3 ? outside : inside;
+    ctx.fillRect(x, y, size, size * 0.8);
+  }
+  chips.set(outside, canvas);
+  return canvas;
+}
+
 let scorch: HTMLCanvasElement | null = null;
 function scorchSprite(): HTMLCanvasElement {
   if (scorch) return scorch;
@@ -143,9 +164,9 @@ export class Effects {
   }
 
   /** Odłamki i kurz z rozwalonej ściany. */
-  crumble(x: number, y: number, color: string): void {
-    this.sprays(12, 0, Math.PI, 230, (vx, vy) =>
-      this.add('puff', x + between(-22, 22), y + between(-22, 22), between(8, 40), { vx, vy, vz: between(60, 240), gravity: 620, color, size: between(3.5, 5.8), drag: 1.4, life: between(0.7, 1.3) }),
+  crumble(x: number, y: number, colors: [string, string]): void {
+    this.sprays(20, 0, Math.PI, 230, (vx, vy) =>
+      this.add('puff', x + between(-22, 22), y + between(-22, 22), between(8, 40), { vx, vy, vz: between(60, 240), gravity: 620, color: colors[Math.random() < 0.5 ? 0 : 1], size: between(3.5, 5.8), drag: 1.4, life: between(0.7, 1.3) }),
     );
     this.sprays(6, 0, Math.PI, 70, (vx, vy) => this.add('puff', x, y, 14, { vx, vy, vz: 18, color: '#a9a39b', alpha: 0.55, size: between(20, 30), grow: 2, life: between(0.9, 1.7) }));
   }
@@ -165,9 +186,19 @@ export class Effects {
     this.add('puff', x, y, GUN_HEIGHT, { vx: vx + between(-8, 8), vy: vy + between(-8, 8), vz: between(10, 24), color: '#c9cedb', alpha, size: between(6, 9), grow: 3.4, drag: 2.5, life: between(0.6, 1.2) });
   }
 
-  wall(x: number, y: number, back: number): void {
-    this.sprays(6, back, 1, 230, (vx, vy) => this.add('spark', x, y, GUN_HEIGHT, { vx, vy, vz: between(-20, 90), gravity: 320, color: '#ffd27a', size: 2.6, life: between(0.12, 0.35) }));
-    this.sprays(2, back, 0.7, 50, (vx, vy) => this.add('puff', x, y, GUN_HEIGHT, { vx, vy, vz: 8, color: '#aaa49c', alpha: 0.45, size: 8, grow: 2.4, life: between(0.35, 0.6) }));
+  /** Kula w ścianie: iskry, kurz i kawałki tynku. Im mocniejsza broń, tym więcej się sypie. */
+  wall(x: number, y: number, back: number, power: number, [outside, inside]: [string, string]): void {
+    const much = Math.min(2.2, 0.35 + power / 16);
+    this.sprays(Math.round(2 + 3 * much), back, 1, 230, (vx, vy) => this.add('spark', x, y, GUN_HEIGHT, { vx, vy, vz: between(-20, 90), gravity: 320, color: '#ffd27a', size: 2.4, life: between(0.1, 0.28) }));
+    this.sprays(Math.round(1 + 4 * much), back, 1.1, 120, (vx, vy) =>
+      this.add('puff', x, y, GUN_HEIGHT + between(-6, 8), { vx, vy, vz: between(0, 110), gravity: 520, color: Math.random() < 0.6 ? outside : inside, size: between(2, 2.6 + much * 1.5), drag: 1.6, life: between(0.5, 1) }),
+    );
+    this.sprays(Math.ceil(1.4 * much), back, 0.7, 55, (vx, vy) => this.add('puff', x, y, GUN_HEIGHT, { vx, vy, vz: 6, color: '#c2b8aa', alpha: 0.42, size: 7 + 3 * much, grow: 2.6, life: between(0.4, 0.8) }));
+    // Pod ścianą zbiera się gruz.
+    if (Math.random() < 0.22 * much) {
+      const far = between(6, 24);
+      this.addStain({ x: x + Math.cos(back) * far + between(-14, 14), y: y + Math.sin(back) * far + between(-14, 14), sprite: chipSprite(outside, inside), size: between(20, 34), turn: Math.random() * 6, alpha: 1 });
+    }
   }
 
   hit(x: number, y: number, angle: number, color: string | null, head: boolean): void {

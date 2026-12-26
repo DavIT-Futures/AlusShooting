@@ -33,7 +33,7 @@ let resultsIn = 0;
 let earned = 0;
 const KILL_PAY = 50;
 const HEADSHOT_PAY = 25;
-const WIN_PAY = 300;
+const WIN_PAY = { short: 300, normal: 500, long: 800 };
 const WAVE_PAY = 60;
 /** Na trudniejszym poziomie płacą więcej. */
 const PAY_FOR = { easy: 1, normal: 1.4, hard: 2 };
@@ -59,7 +59,7 @@ const input = new Input(find('#hud'), { light: toggleLight, pause: togglePause }
 /** W tle menu na losowej mapie grają same boty. */
 function demo(): World {
   const map = MAPS[Math.floor(Math.random() * MAPS.length)]!;
-  const result = createWorld({ map: map.id, time: 'night', mode: 'deathmatch', difficulty: 'normal', opponents: 6 }, []);
+  const result = createWorld({ map: map.id, time: 'night', mode: 'deathmatch', difficulty: 'normal', opponents: 6, length: 'normal' }, []);
   result.timeLeft = result.goal = Infinity;
   return result;
 }
@@ -87,8 +87,8 @@ function showGame(): void {
 
 /** Gra według tego, co jest teraz wybrane w menu. */
 function plan(): Config {
-  const { map, time, mode, difficulty } = settings;
-  return { map, time, mode, difficulty, opponents: host ? settings.opponents : Math.max(2, settings.opponents) };
+  const { map, time, mode, difficulty, length } = settings;
+  return { map, time, mode, difficulty, length, opponents: host ? settings.opponents : Math.max(2, settings.opponents) };
 }
 
 /** Start działa na każdym telefonie, ale grę zawsze zaczyna ten, który ją założył. */
@@ -193,7 +193,7 @@ function earn(amount: number): number {
 /** Premia za wynik całego meczu. */
 function payForMatch(player: Fighter): number {
   if (world.config.mode === 'survival') return earn(WAVE_PAY * Math.max(0, world.wave - 1));
-  return verdict(world, player).won ? earn(WIN_PAY) : 0;
+  return verdict(world, player).won ? earn(WIN_PAY[world.config.length]) : 0;
 }
 
 function pause(): void {
@@ -274,6 +274,9 @@ function playSound(event: WorldEvent, player: Fighter): void {
       break;
     case 'blast':
       sound.blast(event.kind, Math.max(0, 1 - Math.hypot(event.x - player.x, event.y - player.y) / 1500));
+      break;
+    case 'wall':
+      sound.wall(Math.max(0, 1 - Math.hypot(event.x - player.x, event.y - player.y) / 700) * Math.min(1, 0.3 + event.power / 25));
       break;
     case 'crumble': {
       const { x, y } = cellCenter(world.map, event.cell);

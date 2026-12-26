@@ -1,5 +1,6 @@
 import { TREE_RADIUS } from '../game/geometry.ts';
-import { TILE, type Block, type Floor, type GameMap } from '../game/maps.ts';
+import { TILE, type Floor, type GameMap } from '../game/maps.ts';
+import { chipColors, looks, thingTop, wallFace, wallTop } from './textures.ts';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -71,34 +72,39 @@ function paint(ctx: Ctx, map: GameMap, flat: boolean, left: number, top: number,
       }
     }
   };
-  each((x, y, cell, random) => drawFloor(ctx, map.floor[cell]!, x, y, random));
+  each((x, y, cell, random) => drawFloor(ctx, map, cell, x, y, random));
+  drawRugs(ctx, map);
+  each((x, y, cell, random) => {
+    if (!map.block[cell] && !map.broken.has(cell)) drawDetail(ctx, map, cell, x, y, random);
+  });
   each((x, y, cell) => {
     if (map.block[cell] === 'water') drawWater(ctx, map, cell, x, y);
   });
   drawShadows(ctx, map);
+  each((x, y, cell) => {
+    if (map.block[cell] !== 'wall') drawCorners(ctx, map, cell, x, y);
+  });
   for (const lamp of map.lamps) drawLamp(ctx, lamp.x, lamp.y);
   each((x, y, cell, random) => {
     const block = map.broken.get(cell);
-    if (block) drawRubble(ctx, BLOCK_COLORS[block] ?? map.wall, x, y, random);
+    if (block) drawRubble(ctx, chipColors(map, block), x, y, random);
   });
   if (flat) return;
   each((x, y, cell, random) => {
     const block = map.block[cell];
-    if (block === 'crate') drawCrate(ctx, x, y);
-    if (block === 'furniture') drawFurniture(ctx, map, cell, x, y);
+    const look = looks(map).get(cell);
+    if (block && look) ctx.drawImage(thingTop(look), x, y, TILE + 0.5, TILE + 0.5);
     if (block === 'wall') drawWall(ctx, map, cell, x, y);
     if (block === 'tree') drawTree(ctx, x + TILE / 2, y + TILE / 2, random);
   });
 }
 
-/** Kolor gruzu i odłamków. Ściana ma kolor z mapy. */
-export const BLOCK_COLORS: Partial<Record<Block, string>> = { crate: '#b98544', furniture: '#2f8f83' };
-
-function drawRubble(ctx: Ctx, color: string, x: number, y: number, random: () => number): void {
+function drawRubble(ctx: Ctx, colors: [string, string], x: number, y: number, random: () => number): void {
   ctx.fillStyle = 'rgba(20, 18, 24, 0.35)';
   ctx.fillRect(x, y, TILE, TILE);
-  for (let i = 0; i < 26; i++) {
-    const size = 4 + random() * 11;
+  for (let i = 0; i < 34; i++) {
+    const color = colors[i % 3 ? 1 : 0]!;
+    const size = 4 + random() * 10;
     const [cx, cy, turn] = [x + 7 + random() * (TILE - 14), y + 7 + random() * (TILE - 14), random() * 6];
     for (const [move, tone] of [[2.5, -0.65], [0, random() * 0.5 - 0.3]] as const) {
       ctx.fillStyle = shade(color, tone);
@@ -113,65 +119,276 @@ function drawRubble(ctx: Ctx, color: string, x: number, y: number, random: () =>
   }
 }
 
-function drawFloor(ctx: Ctx, floor: Floor, x: number, y: number, random: () => number): void {
+function drawFloor(ctx: Ctx, map: GameMap, cell: number, x: number, y: number, random: () => number): void {
+  const floor = map.floor[cell]!;
   const color = FLOOR_COLORS[floor];
   // Pół piksela zapasu zakrywa szpary między polami.
   const fill = (style: string, dx = 0, dy = 0, w = TILE, h = TILE) => {
     ctx.fillStyle = style;
     ctx.fillRect(x + dx, y + dy, w + 0.5, h + 0.5);
   };
+  const dot = (style: string, dx: number, dy: number, rx: number, ry = rx) => {
+    ctx.fillStyle = style;
+    ctx.beginPath();
+    ctx.ellipse(x + dx, y + dy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
   fill(color);
   switch (floor) {
     case 'wood':
-      for (let i = 0; i < 4; i++) {
-        fill(shade(color, (random() - 0.5) * 0.16), 0, i * 16, TILE, 16);
-        fill(shade(color, -0.28), 0, i * 16, TILE, 1.2);
-        fill(shade(color, -0.28), Math.floor(random() * 60), i * 16, 1.2, 16);
+      for (let i = 0; i < 5; i++) {
+        const [top, high] = [i * 12.8, 12.8];
+        const plank = shade(color, (random() - 0.5) * 0.26);
+        fill(plank, 0, top, TILE, high);
+        for (let grain = 0; grain < 4; grain++) fill('rgba(60, 30, 10, 0.13)', random() * 46, top + 2 + random() * 8, 10 + random() * 14, 0.7);
+        if (random() < 0.16) dot('rgba(60, 30, 10, 0.4)', 8 + random() * 48, top + 6, 2.4, 1.5);
+        const joint = Math.floor(random() * 58);
+        fill('rgba(40, 20, 8, 0.5)', joint, top, 0.9, high);
+        for (const side of [-3, 3]) fill('rgba(40, 20, 8, 0.5)', joint + side, top + 3, 1, 1);
+        fill('rgba(255, 225, 180, 0.12)', 0, top + 0.8, TILE, 0.8);
+        fill('rgba(40, 20, 8, 0.45)', 0, top, TILE, 0.8);
       }
       break;
     case 'tiles':
+      fill('#8b979f');
       for (let i = 0; i < 4; i++) {
         const [dx, dy] = [(i % 2) * 32, i > 1 ? 32 : 0];
-        fill(shade(color, i === 0 || i === 3 ? 0.18 : -0.06), dx + 1, dy + 1, 30, 30);
+        const tile = shade(color, i === 0 || i === 3 ? 0.3 : -0.08);
+        fill(tile, dx + 0.8, dy + 0.8, 29.9, 29.9);
+        fill('rgba(255, 255, 255, 0.28)', dx + 0.8, dy + 0.8, 29.9, 1);
+        fill('rgba(255, 255, 255, 0.12)', dx + 4, dy + 5, 12, 3);
+        fill('rgba(30, 40, 60, 0.14)', dx + 0.8, dy + 29.4, 29.9, 1.2);
+        if (random() < 0.06) crack(ctx, x + dx + 6, y + dy + 6, 20, random);
       }
       break;
     case 'carpet':
-      for (let i = 0; i < 4; i++) fill(shade(color, i % 2 ? 0.07 : -0.05), i * 16, 0, 16, TILE);
+      for (let i = 0; i < 8; i++) fill(shade(color, i % 2 ? 0.08 : -0.06), i * 8, 0, 8, TILE);
+      for (let i = 0; i < 4; i++) dot('rgba(240, 220, 170, 0.28)', 16 + (i % 2) * 32, i > 1 ? 48 : 16, 3.2);
+      for (let i = 0; i < 40; i++) fill(random() < 0.5 ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 20, 0.08)', random() * 62, random() * 62, 1.6, 1.6);
       break;
     case 'grass':
-    case 'dirt':
-    case 'sand': {
-      fill(shade(color, (random() - 0.5) * 0.07));
-      const blades = floor === 'grass' ? 12 : 9;
-      for (let i = 0; i < blades; i++) {
-        ctx.fillStyle = shade(color, random() < 0.5 ? -0.16 : 0.16);
-        const [px, py] = [x + random() * 60, y + random() * 58];
-        if (floor === 'grass') ctx.fillRect(px, py, 2, 6);
-        else ctx.fillRect(px, py, 3 + random() * 3, 2);
+      for (let i = 0; i < 4; i++) dot(random() < 0.5 ? 'rgba(40, 90, 40, 0.22)' : 'rgba(160, 200, 90, 0.13)', random() * TILE, random() * TILE, 10 + random() * 14, 7 + random() * 9);
+      ctx.lineWidth = 1.3;
+      for (let i = 0; i < 26; i++) {
+        const [px, py] = [x + random() * 62, y + 6 + random() * 56];
+        ctx.strokeStyle = shade(color, random() * 0.5 - 0.24);
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + (random() - 0.5) * 5, py - 4 - random() * 4);
+        ctx.stroke();
       }
       break;
-    }
+    case 'dirt':
+    case 'sand':
+      for (let i = 0; i < 4; i++) dot(random() < 0.5 ? 'rgba(90, 60, 25, 0.14)' : 'rgba(255, 235, 190, 0.14)', random() * TILE, random() * TILE, 12 + random() * 14, 6 + random() * 8);
+      if (floor === 'sand') {
+        ctx.strokeStyle = 'rgba(140, 100, 50, 0.25)';
+        ctx.lineWidth = 1.4;
+        for (let i = 0; i < 4; i++) {
+          const wave = y + 8 + i * 16 + random() * 5;
+          ctx.beginPath();
+          ctx.moveTo(x, wave);
+          ctx.quadraticCurveTo(x + 16, wave - 5, x + 32, wave);
+          ctx.quadraticCurveTo(x + 48, wave + 5, x + TILE, wave);
+          ctx.stroke();
+        }
+      }
+      for (let i = 0; i < 16; i++) fill(shade(color, random() < 0.5 ? -0.24 : 0.2), random() * 61, random() * 61, 1.2 + random() * 2.4, 1.2 + random() * 1.4);
+      break;
     case 'road':
+      for (let i = 0; i < 46; i++) fill(random() < 0.5 ? 'rgba(20, 22, 30, 0.22)' : 'rgba(190, 195, 210, 0.13)', random() * 63, random() * 63, 1.6, 1.6);
+      if (random() < 0.16) crack(ctx, x + 8, y + 12, 44, random);
+      drawRoadLines(ctx, map, cell, x, y);
+      break;
     case 'concrete':
-      for (let i = 0; i < 7; i++) {
-        fill(shade(color, random() < 0.5 ? -0.12 : 0.1), random() * 60, random() * 60, 2, 2);
-      }
-      if (floor === 'concrete') {
-        fill(shade(color, -0.16), 0, 0, TILE, 1.2);
-        fill(shade(color, -0.16), 0, 0, 1.2, TILE);
-      }
+      for (let i = 0; i < 3; i++) dot(random() < 0.6 ? 'rgba(50, 55, 65, 0.09)' : 'rgba(255, 255, 255, 0.07)', random() * TILE, random() * TILE, 10 + random() * 18, 8 + random() * 14);
+      for (let i = 0; i < 24; i++) fill(shade(color, random() < 0.5 ? -0.12 : 0.1), random() * 62, random() * 62, 1.6, 1.6);
+      if (random() < 0.12) crack(ctx, x + 6, y + 10, 46, random);
+      fill('rgba(30, 34, 44, 0.32)', 0, 0, TILE, 1.4);
+      fill('rgba(30, 34, 44, 0.32)', 0, 0, 1.4, TILE);
+      fill('rgba(255, 255, 255, 0.12)', 0, 1.6, TILE, 1);
       break;
     case 'pavement':
-      for (let i = 0; i < 4; i++) {
-        fill(shade(color, (random() - 0.5) * 0.12), (i % 2) * 32 + 1, (i > 1 ? 32 : 0) + 1, 30, 30);
+      fill('#7c7973');
+      for (let row = 0; row < 4; row++) {
+        for (let i = row % 2 ? -1 : 0; i < 3; i++) {
+          const from = Math.max(0, i * 26 + (row % 2 ? 13 : 0));
+          const to = Math.min(TILE, i * 26 + (row % 2 ? 13 : 0) + 25);
+          if (to <= from) continue;
+          fill(shade(color, (random() - 0.5) * 0.24), from, row * 16 + 0.8, to - from, 14.4);
+          fill('rgba(255, 255, 255, 0.16)', from, row * 16 + 0.8, to - from, 1);
+        }
       }
+      drawCurb(ctx, map, cell, x, y);
       break;
     case 'metal':
-      fill(shade(color, -0.22), 0, 0, TILE, 1.5);
-      fill(shade(color, -0.22), 0, 0, 1.5, TILE);
-      for (const [dx, dy] of [[6, 6], [55, 6], [6, 55], [55, 55]]) fill(shade(color, -0.3), dx, dy, 3, 3);
+      for (let i = 0; i < 16; i++) {
+        const [px, py] = [8 + (i % 4) * 16, 8 + Math.floor(i / 4) * 16];
+        ctx.strokeStyle = (i + Math.floor(i / 4)) % 2 ? 'rgba(255, 255, 255, 0.13)' : 'rgba(20, 28, 40, 0.18)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x + px - 4, y + py + ((i + (i >> 2)) % 2 ? 3 : -3));
+        ctx.lineTo(x + px + 4, y + py - ((i + (i >> 2)) % 2 ? 3 : -3));
+        ctx.stroke();
+      }
+      fill(shade(color, -0.4), 0, 0, TILE, 1.6);
+      fill(shade(color, -0.4), 0, 0, 1.6, TILE);
+      fill('rgba(255, 255, 255, 0.18)', 1.6, 1.6, TILE - 2, 1);
+      for (const [dx, dy] of [[5, 5], [57, 5], [5, 57], [57, 57]]) dot(shade(color, -0.45), dx!, dy!, 1.8);
+      if (random() < 0.12) dot('rgba(130, 70, 30, 0.25)', random() * TILE, random() * TILE, 12, 8);
       break;
   }
+}
+
+function crack(ctx: Ctx, x: number, y: number, size: number, random: () => number): void {
+  ctx.strokeStyle = 'rgba(20, 18, 26, 0.45)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(x, y + random() * size * 0.5);
+  for (let i = 1; i <= 5; i++) ctx.lineTo(x + (i / 5) * size, y + random() * size * 0.7);
+  ctx.stroke();
+}
+
+/** Przerywana linia na środku jezdni. */
+function drawRoadLines(ctx: Ctx, map: GameMap, cell: number, x: number, y: number): void {
+  const run = (step: number) => {
+    let count = 0;
+    for (let next = cell + step; map.floor[next] === 'road' && map.block[next] !== 'wall' && count < 30; next += step) count++;
+    return count;
+  };
+  const [left, right, up, down] = [run(-1), run(1), run(-map.columns), run(map.columns)];
+  ctx.fillStyle = 'rgba(240, 232, 200, 0.62)';
+  const across = left + right;
+  const along = up + down;
+  if (across > 6 && along < 5) {
+    if (up === down) ctx.fillRect(x + 12, y + TILE / 2 - 2, 36, 4);
+    else if (down - up === 1) ctx.fillRect(x + 12, y + TILE - 2, 36, 4);
+  } else if (along > 4 && across < 5) {
+    if (left === right) ctx.fillRect(x + TILE / 2 - 2, y + 12, 4, 36);
+    else if (right - left === 1) ctx.fillRect(x + TILE - 4, y + 12, 4, 36);
+  }
+}
+
+/** Krawężnik tam, gdzie chodnik styka się z jezdnią. */
+function drawCurb(ctx: Ctx, map: GameMap, cell: number, x: number, y: number): void {
+  const road = (other: number) => map.floor[other] === 'road' && !map.block[other];
+  const strip = (dx: number, dy: number, w: number, h: number) => {
+    ctx.fillStyle = '#d6d3ca';
+    ctx.fillRect(x + dx, y + dy, w, h);
+    ctx.fillStyle = 'rgba(30, 28, 36, 0.35)';
+    if (w > h) ctx.fillRect(x + dx, y + dy + (dy ? 0 : h - 1), w, 1);
+    else ctx.fillRect(x + dx + (dx ? 0 : w - 1), y + dy, 1, h);
+  };
+  if (road(cell - map.columns)) strip(0, 0, TILE, 6);
+  if (road(cell + map.columns)) strip(0, TILE - 6, TILE, 6);
+  if (road(cell - 1)) strip(0, 0, 6, TILE);
+  if (road(cell + 1)) strip(TILE - 6, 0, 6, TILE);
+}
+
+const RUGS = [['#8c3f3a', '#d8b06a'], ['#35587f', '#cfd6de'], ['#4a6b4a', '#d9c48c']] as const;
+
+/** Dywany pod meblami w pokojach z drewnianą podłogą. */
+function drawRugs(ctx: Ctx, map: GameMap): void {
+  for (const [cell, look] of looks(map)) {
+    if (look.column !== 0 || look.row !== 0 || map.floor[cell] !== 'wood' || (look.thing !== 'sofa' && look.thing !== 'table')) continue;
+    const [x, y] = [(cell % map.columns) * TILE - 34, Math.floor(cell / map.columns) * TILE - 34];
+    const [w, h] = [look.columns * TILE + 68, look.rows * TILE + 68];
+    const [cloth, trim] = RUGS[look.group % RUGS.length]!;
+    ctx.fillStyle = 'rgba(20, 12, 10, 0.25)';
+    ctx.fillRect(x + 2, y + 3, w, h);
+    ctx.fillStyle = trim;
+    for (let i = 0; i < h; i += 5) ctx.fillRect(x - 5, y + i + 1, w + 10, 2);
+    ctx.fillStyle = cloth;
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = trim;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(x + 7, y + 7, w - 14, h - 14);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 12, y + 12, w - 24, h - 24);
+  }
+}
+
+/** Drobiazgi rozrzucone po podłodze. */
+function drawDetail(ctx: Ctx, map: GameMap, cell: number, x: number, y: number, random: () => number): void {
+  const floor = map.floor[cell]!;
+  const chance = randomFor(cell * 5 + 3)();
+  const [cx, cy] = [x + 14 + random() * 36, y + 14 + random() * 36];
+  const dot = (style: string, dx: number, dy: number, rx: number, ry = rx) => {
+    ctx.fillStyle = style;
+    ctx.beginPath();
+    ctx.ellipse(dx, dy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  if (floor === 'grass') {
+    if (chance < 0.14) {
+      const petals = ['#f4e36a', '#f2f2f2', '#e98fb0', '#9fa8f0'][Math.floor(random() * 4)]!;
+      for (let i = 0; i < 6; i++) {
+        const [px, py] = [cx + (random() - 0.5) * 32, cy + (random() - 0.5) * 32];
+        for (const [ax, ay] of [[-1.6, 0], [1.6, 0], [0, -1.6], [0, 1.6]]) dot(petals, px + ax!, py + ay!, 1.5);
+        dot('#d9862f', px, py, 1.1);
+      }
+    } else if (chance < 0.24) {
+      for (const [size, color] of [[15, '#2c6238'], [11, '#3f854a'], [6, '#62a659']] as const) {
+        for (let i = 0; i < 5; i++) dot(color, cx + Math.cos(i * 1.26) * size * 0.6, cy + Math.sin(i * 1.26) * size * 0.45, size * 0.55, size * 0.5);
+      }
+    } else if (chance < 0.32) {
+      dot('rgba(20, 30, 20, 0.35)', cx + 2, cy + 3, 9, 6);
+      dot('#8a8f94', cx, cy, 9, 6.5);
+      dot('#adb2b6', cx - 2, cy - 2, 5, 3);
+    }
+  } else if (floor === 'sand' || floor === 'dirt') {
+    if (chance < 0.12) {
+      for (let i = 0; i < 4; i++) {
+        const [px, py, size] = [cx + (random() - 0.5) * 30, cy + (random() - 0.5) * 24, 3 + random() * 5];
+        dot('rgba(60, 40, 20, 0.35)', px + 1.5, py + 2, size, size * 0.7);
+        dot('#a89880', px, py, size, size * 0.7);
+      }
+    }
+  } else if (floor === 'road' || floor === 'concrete' || floor === 'metal') {
+    if (chance < 0.07) {
+      for (let i = 0; i < 4; i++) dot('rgba(15, 14, 24, 0.28)', cx + (random() - 0.5) * 18, cy + (random() - 0.5) * 14, 6 + random() * 9, 5 + random() * 6);
+    } else if (chance < 0.1 && floor !== 'metal') {
+      dot('#33373f', cx, cy, 13);
+      dot('#5a606b', cx, cy, 11);
+      ctx.fillStyle = '#33373f';
+      for (let i = -2; i < 3; i++) ctx.fillRect(cx - 8, cy + i * 4 - 0.8, 16, 1.6);
+    } else if (chance < 0.16 && floor === 'metal') {
+      ctx.fillStyle = '#2d343d';
+      ctx.fillRect(x + 12, y + 12, 40, 40);
+      ctx.fillStyle = '#5b6672';
+      for (let i = 0; i < 6; i++) ctx.fillRect(x + 14, y + 15 + i * 6, 36, 3);
+    }
+  } else if (map.indoor[cell] && chance < 0.09) {
+    // Porozrzucane kartki
+    for (let i = 0; i < 3; i++) {
+      ctx.save();
+      ctx.translate(cx + (random() - 0.5) * 26, cy + (random() - 0.5) * 26);
+      ctx.rotate(random() * 6);
+      ctx.fillStyle = 'rgba(20, 14, 20, 0.3)';
+      ctx.fillRect(-4, -5, 11, 14);
+      ctx.fillStyle = '#ece8db';
+      ctx.fillRect(-5, -7, 11, 14);
+      ctx.fillStyle = 'rgba(60, 60, 80, 0.5)';
+      for (let line = 0; line < 4; line++) ctx.fillRect(-3, -4 + line * 2.6, 7, 0.9);
+      ctx.restore();
+    }
+  }
+}
+
+/** Przy ścianach jest trochę ciemniej, więc nie wyglądają, jakby wisiały nad podłogą. */
+function drawCorners(ctx: Ctx, map: GameMap, cell: number, x: number, y: number): void {
+  const reach = 18;
+  const strip = (from: [number, number], to: [number, number]) => {
+    const gradient = ctx.createLinearGradient(x + from[0], y + from[1], x + to[0], y + to[1]);
+    gradient.addColorStop(0, 'rgba(10, 8, 24, 0.34)');
+    gradient.addColorStop(1, 'rgba(10, 8, 24, 0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(x, y, TILE, TILE);
+  };
+  if (map.block[cell - 1] === 'wall') strip([0, 0], [reach, 0]);
+  if (map.block[cell + 1] === 'wall') strip([TILE, 0], [TILE - reach, 0]);
+  if (map.block[cell - map.columns] === 'wall') strip([0, 0], [0, reach]);
+  if (map.block[cell + map.columns] === 'wall') strip([0, TILE], [0, TILE - reach]);
 }
 
 function drawWater(ctx: Ctx, map: GameMap, cell: number, x: number, y: number): void {
@@ -214,64 +431,25 @@ function drawShadows(ctx: Ctx, map: GameMap): void {
 
 function drawWall(ctx: Ctx, map: GameMap, cell: number, x: number, y: number): void {
   const wall = (other: number) => map.block[other] === 'wall' || map.block[other] === undefined;
-  ctx.fillStyle = map.wall;
+  const variant = Math.floor(randomFor(cell * 3 + 1)() * 4);
+  ctx.drawImage(wallTop(map, variant, 0), x, y, TILE + 0.5, TILE + 0.5);
+  // Góra ściany jest ciemniejsza niż podłoga, żeby pokoje się odcinały.
+  ctx.fillStyle = 'rgba(20, 16, 40, 0.42)';
   ctx.fillRect(x, y, TILE + 0.5, TILE + 0.5);
-  ctx.fillStyle = shade(map.wall, 0.3);
   const column = cell % map.columns;
-  if (!wall(cell - map.columns)) ctx.fillRect(x, y, TILE + 0.5, 5);
-  if (column > 0 && !wall(cell - 1)) ctx.fillRect(x, y, 5, TILE + 0.5);
-  ctx.fillStyle = shade(map.wall, -0.28);
-  if (column < map.columns - 1 && !wall(cell + 1)) ctx.fillRect(x + TILE - 5, y, 5, TILE + 0.5);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+  if (!wall(cell - map.columns)) ctx.fillRect(x, y, TILE + 0.5, 4);
+  if (column > 0 && !wall(cell - 1)) ctx.fillRect(x, y, 4, TILE + 0.5);
+  ctx.fillStyle = 'rgba(10, 8, 24, 0.4)';
+  if (column < map.columns - 1 && !wall(cell + 1)) ctx.fillRect(x + TILE - 4, y, 4, TILE + 0.5);
   // Ściana od strony gracza ma widoczny bok, więc wygląda na wysoką.
   if (!wall(cell + map.columns)) {
-    ctx.fillStyle = shade(map.wall, -0.42);
-    ctx.fillRect(x, y + TILE - 16, TILE + 0.5, 16);
-    ctx.fillStyle = shade(map.wall, 0.3);
-    ctx.fillRect(x, y + TILE - 19, TILE + 0.5, 3);
+    ctx.drawImage(wallFace(map, variant, 'none', 0), x, y + TILE - 20, TILE + 0.5, 20);
+    ctx.fillStyle = 'rgba(10, 8, 24, 0.22)';
+    ctx.fillRect(x, y + TILE - 20, TILE + 0.5, 20);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.fillRect(x, y + TILE - 22, TILE + 0.5, 2);
   }
-}
-
-function drawCrate(ctx: Ctx, x: number, y: number): void {
-  ctx.fillStyle = '#7d5228';
-  ctx.fillRect(x + 1, y + 1, TILE - 2, TILE - 2);
-  ctx.fillStyle = '#b98544';
-  ctx.fillRect(x + 5, y + 5, TILE - 10, TILE - 10);
-  ctx.strokeStyle = '#8f6230';
-  ctx.lineWidth = 8;
-  ctx.beginPath();
-  ctx.moveTo(x + 9, y + 9);
-  ctx.lineTo(x + TILE - 9, y + TILE - 9);
-  ctx.moveTo(x + TILE - 9, y + 9);
-  ctx.lineTo(x + 9, y + TILE - 9);
-  ctx.stroke();
-  ctx.strokeStyle = '#d5a663';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(x + 6, y + 6, TILE - 12, TILE - 12);
-}
-
-/** Sąsiednie pola łączą się w jeden długi mebel. */
-function drawFurniture(ctx: Ctx, map: GameMap, cell: number, x: number, y: number): void {
-  const joined = (other: number) => (map.block[other] === 'furniture' ? 0 : 5);
-  const left = joined(cell - 1);
-  const right = joined(cell + 1);
-  const top = joined(cell - map.columns);
-  const bottom = joined(cell + map.columns);
-  const box = (inset: number, color: string) => {
-    ctx.fillStyle = color;
-    const [l, r, t, b] = [left, right, top, bottom].map((edge) => (edge ? edge + inset : 0)) as [number, number, number, number];
-    ctx.beginPath();
-    ctx.roundRect(x + l, y + t, TILE - l - r + (r ? 0 : 0.5), TILE - t - b + (b ? 0 : 0.5), [
-      left && top ? 9 : 0,
-      right && top ? 9 : 0,
-      right && bottom ? 9 : 0,
-      left && bottom ? 9 : 0,
-    ]);
-    ctx.fill();
-  };
-  const cloth = map.floor[cell] === 'carpet' || map.floor[cell] === 'wood' ? '#2f8f83' : '#d9dee2';
-  box(0, shade(cloth, -0.35));
-  box(4, cloth);
-  box(12, shade(cloth, 0.18));
 }
 
 function drawTree(ctx: Ctx, x: number, y: number, random: () => number): void {

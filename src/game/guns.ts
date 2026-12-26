@@ -2,7 +2,7 @@ import type { Words } from '../language.ts';
 
 export const MODS = ['magazine', 'barrel', 'stock', 'silencer'] as const;
 export type ModId = (typeof MODS)[number];
-export type GunId = 'pistol' | 'revolver' | 'smg' | 'shotgun' | 'rifle' | 'heavy' | 'sniper';
+export type GunId = 'pistol' | 'revolver' | 'magnum' | 'burst' | 'smg' | 'shotgun' | 'auto' | 'rifle' | 'marksman' | 'sniper' | 'heavy' | 'minigun';
 
 interface GunKind {
   id: GunId;
@@ -29,36 +29,58 @@ interface GunKind {
   tip: number;
   /** Siła błysku i huku. */
   flash: number;
+  /** Jak mocno, w porównaniu z obrażeniami, niszczy ściany. */
+  bite: number;
 }
 
 export const GUNS: GunKind[] = [
   {
     id: 'pistol', name: { pl: 'Pistolet', en: 'Pistol' }, about: { pl: 'Lekki i celny. Na początek.', en: 'Light and accurate. A good start.' }, price: 0,
-    damage: 24, pellets: 1, every: 0.2, magazine: 12, reload: 1, spread: 0.01, bloom: 0.1, kick: 0.3, range: 1100, pace: 1, sight: 110, tip: 36, flash: 0.75,
+    damage: 24, pellets: 1, every: 0.2, magazine: 12, reload: 1, spread: 0.01, bloom: 0.1, kick: 0.3, range: 1100, pace: 1, sight: 110, tip: 36, flash: 0.75, bite: 0.3,
   },
   {
     id: 'revolver', name: { pl: 'Rewolwer', en: 'Revolver' }, about: { pl: 'Mało kul, ale każda boli.', en: 'Few bullets, but each one hurts.' }, price: 400,
-    damage: 52, pellets: 1, every: 0.42, magazine: 6, reload: 1.5, spread: 0.006, bloom: 0.12, kick: 0.5, range: 1200, pace: 1, sight: 120, tip: 38, flash: 1.1,
+    damage: 52, pellets: 1, every: 0.42, magazine: 6, reload: 1.5, spread: 0.006, bloom: 0.12, kick: 0.5, range: 1200, pace: 1, sight: 120, tip: 38, flash: 1.1, bite: 0.35,
+  },
+  {
+    id: 'burst', name: { pl: 'Pistolet automatyczny', en: 'Machine pistol' }, about: { pl: 'Mały, a strzela serią.', en: 'Small, but fully automatic.' }, price: 500,
+    damage: 15, pellets: 1, every: 0.09, magazine: 20, reload: 1.1, spread: 0.025, bloom: 0.16, kick: 0.2, range: 850, pace: 1.04, sight: 110, tip: 37, flash: 0.7, bite: 0.4,
   },
   {
     id: 'smg', name: { pl: 'Pistolet maszynowy', en: 'Submachine gun' }, about: { pl: 'Bardzo szybki, najlepszy z bliska.', en: 'Very fast, best up close.' }, price: 600,
-    damage: 14, pellets: 1, every: 0.075, magazine: 32, reload: 1.4, spread: 0.03, bloom: 0.13, kick: 0.12, range: 800, pace: 1.05, sight: 110, tip: 40, flash: 0.75,
+    damage: 14, pellets: 1, every: 0.075, magazine: 32, reload: 1.4, spread: 0.03, bloom: 0.13, kick: 0.12, range: 800, pace: 1.05, sight: 110, tip: 40, flash: 0.75, bite: 0.5,
+  },
+  {
+    id: 'magnum', name: { pl: 'Ciężki pistolet', en: 'Hand cannon' }, about: { pl: 'Dwa trafienia i po sprawie.', en: 'Two hits and it is over.' }, price: 800,
+    damage: 58, pellets: 1, every: 0.34, magazine: 8, reload: 1.4, spread: 0.008, bloom: 0.14, kick: 0.55, range: 1200, pace: 1, sight: 120, tip: 39, flash: 1.3, bite: 0.45,
   },
   {
     id: 'shotgun', name: { pl: 'Strzelba', en: 'Shotgun' }, about: { pl: 'Osiem śrucin naraz. Z daleka słaba.', en: 'Eight pellets at once. Weak at range.' }, price: 900,
-    damage: 13, pellets: 8, every: 0.75, magazine: 6, reload: 1.8, spread: 0.13, bloom: 0, kick: 0, range: 460, pace: 0.97, sight: 100, tip: 47, flash: 1.7,
+    damage: 13, pellets: 8, every: 0.75, magazine: 6, reload: 1.8, spread: 0.13, bloom: 0, kick: 0, range: 460, pace: 0.97, sight: 100, tip: 47, flash: 1.7, bite: 0.45,
   },
   {
     id: 'rifle', name: { pl: 'Karabin', en: 'Rifle' }, about: { pl: 'Dobry na każdą odległość.', en: 'Good at any distance.' }, price: 1500,
-    damage: 21, pellets: 1, every: 0.115, magazine: 30, reload: 1.6, spread: 0.01, bloom: 0.09, kick: 0.16, range: 1500, pace: 0.97, sight: 130, tip: 47, flash: 1,
+    damage: 21, pellets: 1, every: 0.115, magazine: 30, reload: 1.6, spread: 0.01, bloom: 0.09, kick: 0.16, range: 1500, pace: 0.97, sight: 130, tip: 47, flash: 1, bite: 1,
+  },
+  {
+    id: 'auto', name: { pl: 'Strzelba automatyczna', en: 'Auto shotgun' }, about: { pl: 'Sypie śrutem bez przerwy.', en: 'Pellets without a pause.' }, price: 1900,
+    damage: 10, pellets: 8, every: 0.32, magazine: 10, reload: 2.3, spread: 0.16, bloom: 0, kick: 0, range: 430, pace: 0.92, sight: 100, tip: 48, flash: 1.6, bite: 0.5,
+  },
+  {
+    id: 'marksman', name: { pl: 'Karabin wyborowy', en: 'Marksman rifle' }, about: { pl: 'Celny i mocny, strzela pojedynczo.', en: 'Accurate and strong, single shots.' }, price: 2000,
+    damage: 46, pellets: 1, every: 0.33, magazine: 12, reload: 1.7, spread: 0.003, bloom: 0.06, kick: 0.4, range: 1500, pace: 0.93, sight: 200, tip: 54, flash: 1.3, bite: 1,
   },
   {
     id: 'sniper', name: { pl: 'Snajperka', en: 'Sniper rifle' }, about: { pl: 'Widzi dalej i kończy jednym strzałem w głowę.', en: 'Sees farther and ends it with one headshot.' }, price: 2200,
-    damage: 90, pellets: 1, every: 1.2, magazine: 5, reload: 2.2, spread: 0.001, bloom: 0.02, kick: 0.5, range: 1500, pace: 0.88, sight: 270, tip: 60, flash: 1.6,
+    damage: 90, pellets: 1, every: 1.2, magazine: 5, reload: 2.2, spread: 0.001, bloom: 0.02, kick: 0.5, range: 1500, pace: 0.88, sight: 270, tip: 60, flash: 1.6, bite: 1,
   },
   {
     id: 'heavy', name: { pl: 'Ciężki karabin', en: 'Machine gun' }, about: { pl: 'Osiemdziesiąt kul, ale chodzisz wolniej.', en: 'Eighty bullets, but you walk slower.' }, price: 2600,
-    damage: 22, pellets: 1, every: 0.09, magazine: 80, reload: 3.2, spread: 0.03, bloom: 0.09, kick: 0.08, range: 1500, pace: 0.8, sight: 120, tip: 53, flash: 1.2,
+    damage: 22, pellets: 1, every: 0.09, magazine: 80, reload: 3.2, spread: 0.03, bloom: 0.09, kick: 0.08, range: 1500, pace: 0.8, sight: 120, tip: 53, flash: 1.2, bite: 1,
+  },
+  {
+    id: 'minigun', name: { pl: 'Minigun', en: 'Minigun' }, about: { pl: 'Ściany znikają same. Bardzo ciężki.', en: 'Walls just vanish. Very heavy.' }, price: 4500,
+    damage: 17, pellets: 1, every: 0.05, magazine: 150, reload: 4.5, spread: 0.05, bloom: 0.05, kick: 0.05, range: 1300, pace: 0.66, sight: 120, tip: 56, flash: 1.2, bite: 1.3,
   },
 ];
 

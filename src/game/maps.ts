@@ -50,6 +50,8 @@ export interface GameMap {
   open: number[];
   /** Rozwalone pola i to, co na nich stało. */
   broken: Map<number, Block>;
+  /** Uszkodzenie ostrzelanych pól od 0 do 1. Ostatnio trafione są na końcu. */
+  cracks: Map<number, number>;
 }
 
 const SOURCES: MapSource[] = [
@@ -232,6 +234,7 @@ function build(source: MapSource): GameMap {
     medkits: [],
     open: [],
     broken: new Map(),
+    cracks: new Map(),
   };
   lines.forEach((line, row) => {
     if (line.length !== columns) throw new Error(`${source.id}: wiersz ${row} ma ${line.length} pól zamiast ${columns}`);
@@ -272,5 +275,5 @@ export function mapById(id: string): GameMap {
 
 /** Osobna mapa na jeden mecz, bo wybuchy ją zmieniają. */
 export function copyMap(map: GameMap): GameMap {
-  return { ...map, block: [...map.block], solid: [...map.solid], opaque: [...map.opaque], broken: new Map() };
+  return { ...map, block: [...map.block], solid: [...map.solid], opaque: [...map.opaque], broken: new Map(), cracks: new Map() };
 }

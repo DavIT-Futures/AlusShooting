@@ -1,12 +1,12 @@
 import { version } from '../package.json';
 import { gunCode, gunOf, GUNS, MOD_INFO, MODS, type GunId, type ModId } from './game/guns.ts';
 import { MAPS } from './game/maps.ts';
-import type { Config, Fighter, World } from './game/world.ts';
+import { ROUNDS, type Config, type Fighter, type World } from './game/world.ts';
 import { nameOf } from './hud.ts';
 import { t, type Words } from './language.ts';
 import { PROJECT_URL } from './links.ts';
 import { cleanName, RoomFailure, type HostRoom } from './net/room.ts';
-import { change, settings, type Difficulty, type FireMode, type ModeId, type Stains, type TimeOfDay, type ViewMode } from './settings.ts';
+import { change, settings, type Difficulty, type FireMode, type ModeId, type RoundLength, type Stains, type TimeOfDay, type ViewMode } from './settings.ts';
 import { sound } from './sound.ts';
 import type { Update } from './updates.ts';
 import { LOOKS } from './view/figures.ts';
@@ -27,9 +27,9 @@ export interface MenuActions {
 type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'armory' | 'pause' | 'results';
 
 const MODES: { id: ModeId; name: Words; about: Words }[] = [
-  { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego, do 15 trafionych', en: 'Everyone for themselves, first to 15' } },
-  { id: 'team', name: { pl: 'Drużynowy', en: 'Team' }, about: { pl: 'Niebiescy na pomarańczowych, do 25', en: 'Blue against orange, first to 25' } },
-  { id: 'survival', name: { pl: 'Przetrwanie', en: 'Survival' }, about: { pl: 'Coraz większe fale i trzy życia', en: 'Growing waves and three lives' } },
+  { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego', en: 'Everyone for themselves' } },
+  { id: 'team', name: { pl: 'Drużynowy', en: 'Team' }, about: { pl: 'Niebiescy na pomarańczowych', en: 'Blue against orange' } },
+  { id: 'survival', name: { pl: 'Przetrwanie', en: 'Survival' }, about: { pl: 'Coraz większe fale', en: 'Growing waves' } },
 ];
 
 export interface Pay {
@@ -182,7 +182,12 @@ export class Menu {
     const about = element('p', 'about');
     const describe = () => {
       const best = settings.bestWave[settings.map];
+      const round = ROUNDS[settings.length];
+      const minutes = (settings.mode === 'team' ? round.teamTime : round.time) / 60;
+      const goal = settings.mode === 'team' ? round.teamGoal : round.goal;
       about.textContent = t(MODES.find((mode) => mode.id === settings.mode)!.about);
+      if (settings.mode === 'survival') about.textContent += `. ${t({ pl: `Życia: ${round.lives}`, en: `Lives: ${round.lives}` })}`;
+      else about.textContent += `. ${t({ pl: `Do ${goal} trafionych albo ${minutes} minut`, en: `First to ${goal}, or ${minutes} minutes` })}`;
       if (room && settings.mode !== 'deathmatch') about.textContent += `. ${t({ pl: 'Gracie w jednej drużynie', en: 'You play on the same team' })}`;
       if (room && settings.mode === 'deathmatch') about.textContent += `. ${t({ pl: 'Gracie przeciwko sobie, a 0 wrogów to pojedynek', en: 'You play against each other, and 0 enemies is a duel' })}`;
       if (settings.mode === 'survival' && best) about.textContent += `. ${t({ pl: 'Rekord: fala', en: 'Best: wave' })} ${best}`;
@@ -213,7 +218,17 @@ export class Menu {
         (difficulty) => change({ difficulty }),
       ),
       choice<number>(t({ pl: 'Wrogowie', en: 'Enemies' }), [...(room ? [[0, '0'] as [number, string]] : []), [2, '2'], [3, '3'], [5, '5'], [7, '7']], room ? settings.opponents : Math.max(2, settings.opponents), (opponents) => change({ opponents })),
+      choice<RoundLength>(
+        t({ pl: 'Mecz', en: 'Match' }),
+        [['short', t({ pl: 'Krótki', en: 'Short' })], ['normal', t({ pl: 'Średni', en: 'Medium' })], ['long', t({ pl: 'Długi', en: 'Long' })]],
+        settings.length,
+        (length) => {
+          change({ length });
+          describe();
+        },
+      ),
     );
+    choices.append(about);
     mark();
     describe();
     this.show(
@@ -221,7 +236,6 @@ export class Menu {
       header(room ? '' : t({ pl: 'Wybierz mapę', en: 'Choose a map' }), () => this.back(), ...(room ? [roomInfo(room)] : []), button(t({ pl: 'Start', en: 'Start' }), () => this.actions.play(), 'primary')),
       maps,
       choices,
-      about,
     );
     maps.querySelector('[aria-checked="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   }

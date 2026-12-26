@@ -73,6 +73,8 @@ export const sound = {
     noise(Math.min(0.48, 0.2 * heavy + 0.05), 0.32 * loud, (700 + 1200 * near) * pitch);
     tone(190 * pitch, 42, 0.12 * heavy, 'triangle', 0.4 * loud);
   },
+  /** Kula odłupuje tynk. */
+  wall: (near: number) => noise(0.06, 0.13 * near, 1800 + Math.random() * 1500),
   crumble: (near: number) => noise(0.45, 0.6 * near, 420),
   money: () => {
     tone(1320, 1320, 0.05, 'square', 0.06);

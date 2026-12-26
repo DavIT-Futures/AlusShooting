@@ -6,7 +6,7 @@ import { MAPS, TILE } from '../src/game/maps.ts';
 import { applyRemote, Mirror, Recorder } from '../src/net/mirror.ts';
 import { addHuman, createWorld, equip, handToBot, isVisible, laserOf, update, type Config, type World } from '../src/game/world.ts';
 
-const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5 };
+const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5, length: 'normal' };
 
 function run(world: World, seconds: number, each?: () => void): void {
   for (let i = 0; i < seconds * 60 && !world.over; i++) {
@@ -78,7 +78,7 @@ test('koledzy z drużyny nie robią sobie krzywdy', () => {
 });
 
 test('mecz kończy się po czasie, a drużyny mają równe składy', () => {
-  const world = createWorld({ ...base, mode: 'team', opponents: 4 });
+  const world = createWorld({ ...base, length: 'short', mode: 'team', opponents: 4 });
   assert.equal(world.fighters.filter((f) => f.team === 0).length, 4);
   assert.equal(world.fighters.filter((f) => f.team === 1).length, 4);
   world.goal = 9999;
@@ -261,4 +261,28 @@ test('wybuch rozwala ściany do końca meczu, na obu telefonach i tylko w tym me
   // Mur dookoła mapy zostaje, a następny mecz zaczyna się z całą mapą.
   for (let column = 0; column < map.columns; column++) assert.ok(map.solid[column]);
   assert.equal(createWorld(base).map.solid[inside], true);
+});
+
+test('ostrzelana ściana pęka powoli, a karabin niszczy ją dużo szybciej niż pistolet', () => {
+  const shotsToBreak = (id: Parameters<typeof gunCode>[0]) => {
+    const world = createWorld({ ...base, opponents: 0 });
+    const { map } = world;
+    const player = world.player!;
+    const cell = map.block.findIndex((block, i) => block === 'wall' && i > map.columns * 3 && i % map.columns > 2 && !map.solid[i + map.columns] && i < map.columns * 8);
+    equip(player, gunCode(id));
+    let shots = 0;
+    while (map.solid[cell] && shots < 2000) {
+      Object.assign(player, cellCenter(map, cell + map.columns), { heat: 0 });
+      player.controls.aim = player.aim = -Math.PI / 2;
+      const before = player.ammo;
+      player.controls.pulls = 1;
+      run(world, 1 / 60);
+      if (player.ammo < before) shots++;
+      if (shots === 5 && id === 'rifle') assert.ok(map.cracks.get(cell)! > 0);
+    }
+    return shots;
+  };
+  const [rifle, pistol] = [shotsToBreak('rifle'), shotsToBreak('pistol')];
+  assert.ok(rifle > 30 && rifle < 60, `karabin ${rifle}`);
+  assert.ok(pistol > 100 && pistol < 160, `pistolet ${pistol}`);
 });
