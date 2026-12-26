@@ -50,8 +50,9 @@ jobs:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
         run: |
           if [ -z "$ANDROID_KEYSTORE" ]; then
-            echo "::error::Brakuje sekretu ANDROID_KEYSTORE w ustawieniach repo."
-            exit 1
+            # APK i tak się zbuduje, żeby było widać, czy kod działa. Bez podpisu nie powstanie tylko wydanie.
+            echo "::warning::Brakuje sekretu ANDROID_KEYSTORE w ustawieniach repo."
+            exit 0
           fi
           base64 --decode --ignore-garbage <<< "$ANDROID_KEYSTORE" > "$RUNNER_TEMP/alusshooting.p12"
           if ! keytool -list -keystore "$RUNNER_TEMP/alusshooting.p12" -storepass alusshooting -alias alusshooting > /dev/null; then
@@ -67,6 +68,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_FILE" ]; then
+            echo "::error::APK się zbudował, ale bez sekretu ANDROID_KEYSTORE nie ma podpisu, więc nie ma wydania."
+            exit 1
+          fi
           mv android/app/build/outputs/apk/release/app-release.apk AlusShooting.apk
           tag="v$(node -p "require('./package.json').version")"
           if gh release view "$tag" > /dev/null 2>&1; then
