@@ -20,10 +20,10 @@ npm run dev
 
 - `src/game/maps.ts`: mapy narysowane znakami. Nowa mapa to kolejny wpis na liście.
 - `src/game/world.ts`: zasady gry: ruch, strzały, granaty, tryby, fale i apteczki.
-- `src/game/guns.ts`: bronie, dodatki i ceny. Nowa broń to wpis w `GUNS` i rysunek w `src/view/gunArt.ts`.
+- `src/game/guns.ts`: bronie, dodatki i ceny. Nowa broń to wpis w `GUNS` i rysunek w `src/view/gunArt.ts`. Apteczka, hełm i kamizelka są w `src/game/gear.ts`.
 - `src/game/bot.ts`: zachowanie botów i poziomy trudności.
 - `src/game/geometry.ts`: promienie, kształt światła i szukanie drogi.
-- `src/view/`: rysowanie. `projection.ts` przelicza miejsca na mapie na ekran w obu widokach, `blocks.ts` rysuje ściany w widoku z ukosa, a `textures.ts` cegły, tynk, meble i ślady po kulach.
+- `src/view/`: rysowanie. `projection.ts` przelicza miejsca na mapie na ekran w obu widokach, `blocks.ts` rysuje ściany w widoku z ukosa, a `textures.ts` cegły, tynk, meble i ślady po kulach. `ruins.ts` kruszy ostrzelane ściany cegła po cegle.
 - `src/input.ts`: gałki dotykowe, klawiatura i mysz.
 - `src/net/room.ts`: łączenie telefonów kodem gry ([PeerJS](https://peerjs.com), WebRTC). Po zmianie wiadomości zwiększ `PROTOCOL`.
 - `src/net/link.ts` i `src/net/relay.ts`: dwie drogi między telefonami naraz. Gdy bezpośrednia ucichnie, dane idą zaszyfrowane przez publiczne serwery MQTT (EMQX i HiveMQ).

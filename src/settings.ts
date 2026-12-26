@@ -1,3 +1,4 @@
+import { HELMET, VEST } from './game/gear.ts';
 import { gunCode, type GunId, type ModId } from './game/guns.ts';
 
 /** Wybory gracza zapamiętane w telefonie. */
@@ -12,6 +13,8 @@ export type RoundLength = 'short' | 'normal' | 'long';
 export type FireMode = 'edge' | 'button' | 'auto';
 /** Widok prosto z góry albo z ukosa, w którym ściany i ludziki mają wysokość. */
 export type ViewMode = 'iso' | 'top';
+/** Jak wysoko nad ziemią jest kamera w widoku z ukosa. */
+export type Tilt = 'low' | 'middle' | 'high';
 /** Plamy po trafionych: czerwone, w kolorze ubrania jak farba albo żadne. */
 export type Stains = 'red' | 'paint' | 'off';
 
@@ -28,6 +31,10 @@ export interface Settings {
   sound: boolean;
   fire: FireMode;
   view: ViewMode;
+  /** Przybliżenie kamery, róg mapy, z którego patrzy, i jej wysokość. */
+  zoom: number;
+  turn: number;
+  tilt: Tilt;
   stains: Stains;
   map: string;
   time: TimeOfDay;
@@ -40,6 +47,9 @@ export interface Settings {
   money: number;
   gun: GunId;
   guns: Partial<Record<GunId, OwnedGun>>;
+  medkits: number;
+  helmet: boolean;
+  vest: boolean;
 }
 
 const KEY = 'alusshooting.settings';
@@ -50,6 +60,9 @@ const defaults: Settings = {
   sound: true,
   fire: 'edge',
   view: 'iso',
+  zoom: 1,
+  turn: 0,
+  tilt: 'middle',
   stains: 'red',
   map: 'house',
   time: 'night',
@@ -61,6 +74,9 @@ const defaults: Settings = {
   money: 0,
   gun: 'pistol',
   guns: { pistol: { mods: [], on: [] } },
+  medkits: 0,
+  helmet: false,
+  vest: false,
 };
 
 function load(): Settings {
@@ -86,3 +102,12 @@ export function change(values: Partial<Settings>): void {
 export function chosenGun(): number {
   return gunCode(settings.gun, settings.guns[settings.gun]?.on);
 }
+
+/** Kupiony hełm i kamizelka jako jedna liczba. */
+export function chosenGear(): number {
+  return (settings.helmet ? HELMET : 0) | (settings.vest ? VEST : 0);
+}
+
+export const TILT_ORDER: Tilt[] = ['low', 'middle', 'high'];
+export const NEAREST = 1.6;
+export const FARTHEST = 0.7;

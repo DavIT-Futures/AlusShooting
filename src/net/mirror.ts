@@ -1,6 +1,7 @@
 import { wrapAngle } from '../game/geometry.ts';
 import { gunOf } from '../game/guns.ts';
-import { botName, createFighter, crumble, equip, fireBullets, flyBullets, GRENADES, moveFighter, settle, shoot, type Fighter, type World, type WorldEvent } from '../game/world.ts';
+import { ARMOR } from '../game/gear.ts';
+import { botName, createFighter, crumble, equip, fireBullets, flyBullets, GRENADES, moveFighter, settle, shoot, wear, type Fighter, type World, type WorldEvent } from '../game/world.ts';
 
 /** Drugi telefon pokazuje grę z małym opóźnieniem, żeby ruch był płynny mimo nierównego łącza. */
 const LEAST_DELAY = 0.075;
@@ -19,18 +20,21 @@ export interface RemoteControls {
   /** Liczniki od włączenia aplikacji, więc zgubiona wiadomość nie zjada strzału ani rzutu. */
   pulls: number;
   tosses: number;
+  heals: number;
   /** Ostatni rzut: rodzaj, kąt i odległość. */
   toss: [number, number, number];
   /** Numer broni z dodatkami. */
   gun: number;
+  /** Hełm i kamizelka. */
+  gear: number;
 }
 
 /**
  * id, drużyna, kolor, znaczniki, x, y, kąt * 100, życie, naboje, przeładowanie * 10, osłona * 10, powrót * 10, trafieni, upadki,
- * oślepienie * 10, granaty jako trzy cyfry, broń.
+ * oślepienie * 10, granaty jako trzy cyfry, broń, hełm * 100 + kamizelka.
  * Same krótkie liczby, bo mała wiadomość łatwiej przechodzi przez słabe łącze.
  */
-type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
+type FighterRow = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
 const HUMAN = 1;
 const ALIVE = 2;
 const LIGHT = 4;
@@ -42,7 +46,7 @@ const EVENTS = {
   s: { type: 'shot', keys: ['by', 'x', 'y', 'dx', 'dy'] },
   r: { type: 'reload', keys: ['by'] },
   w: { type: 'wall', keys: ['x', 'y', 'dx', 'dy'] },
-  h: { type: 'hit', keys: ['target', 'by', 'x', 'y', 'head'] },
+  h: { type: 'hit', keys: ['target', 'by', 'x', 'y', 'head', 'armor'] },
   o: { type: 'out', keys: ['target', 'by', 'head'] },
   t: { type: 'toss', keys: ['by'] },
   x: { type: 'blast', keys: ['kind', 'x', 'y'] },
@@ -71,7 +75,7 @@ export interface Snapshot {
   smokes: [number, number, number][];
   /** Rozwalone pola: ostatnie i po kolei kilka starszych, więc po chwili każdy telefon zna wszystkie. */
   broken: number[];
-  /** Uszkodzone pola: numer * 10 + stopień od 0 do 9, też po kilka naraz. */
+  /** Uszkodzone pola: numer * 20 + stopień od 0 do 19, też po kilka naraz. */
   cracks: number[];
   events: FlatEvent[];
 }
@@ -79,6 +83,7 @@ export interface Snapshot {
 const FIGHTER_KEYS = ['by', 'target', 'who'];
 const NEWEST = 5;
 const OLDER = 5;
+const CRACK_STEPS = 20;
 const round = (value: number, digits: number) => Number(value.toFixed(digits));
 
 /** Pakuje kolejne stany gry na pierwszym telefonie. */
@@ -128,13 +133,13 @@ export class Recorder {
         f.id, f.team, f.look, (f.human ? HUMAN : 0) | (f.alive ? ALIVE : 0) | (f.light ? LIGHT : 0),
         round(f.x, 0), round(f.y, 0), round(f.aim * 100, 0), Math.ceil(f.hp), f.ammo,
         Math.ceil(Math.max(0, f.reloading) * 10), Math.ceil(f.shield * 10), Math.ceil(Math.max(0, f.respawnIn) * 10), f.kills, f.deaths,
-        Math.ceil(f.blind * 10), f.grenades.reduce((sum, count) => sum * 10 + count, 0), f.gun.code,
+        Math.ceil(f.blind * 10), f.grenades.reduce((sum, count) => sum * 10 + count, 0), f.gun.code, Math.ceil(f.helmet) * 100 + Math.ceil(f.vest),
       ]),
       medkits: world.medkits.map((medkit) => (medkit.returnIn > 0 ? 0 : 1)),
       grenades: world.grenades.map((g) => [g.id, GRENADES.indexOf(g.kind), round(g.x, 0), round(g.y, 0), round(g.z, 0)]),
       smokes: world.smokes.map((smoke) => [round(smoke.x, 0), round(smoke.y, 0), Math.ceil(smoke.left * 10)]),
       broken: this.some([...world.map.broken.keys()], 'broken'),
-      cracks: this.some([...world.map.cracks].map(([cell, damage]) => cell * 10 + Math.min(9, Math.floor(damage * 10))), 'cracks'),
+      cracks: this.some([...world.map.cracks].map(([cell, damage]) => cell * CRACK_STEPS + Math.min(CRACK_STEPS - 1, Math.floor(damage * CRACK_STEPS))), 'cracks'),
       events: this.recent.flat(),
     };
     this.recent.push([]);
@@ -154,10 +159,14 @@ export function applyRemote(fighter: Fighter, remote: RemoteControls): void {
   controls.reload ||= remote.reload === true;
   fighter.light = remote.light === true;
   equip(fighter, gunOf(number(remote.gun)).code);
+  wear(fighter, number(remote.gear) & 3);
   const pulls = number(remote.pulls);
   const tosses = number(remote.tosses);
+  const heals = number(remote.heals);
   // Pierwsza wiadomość podaje tylko, od czego zacząć liczyć.
-  if (fighter.remotePulls < 0) [fighter.remotePulls, fighter.remoteTosses] = [pulls, tosses];
+  if (fighter.remotePulls < 0) [fighter.remotePulls, fighter.remoteTosses, fighter.remoteHeals] = [pulls, tosses, heals];
+  if (heals > fighter.remoteHeals) controls.heal = true;
+  fighter.remoteHeals = Math.max(heals, fighter.remoteHeals);
   controls.pulls = Math.min(3, controls.pulls + Math.max(0, pulls - fighter.remotePulls));
   fighter.remotePulls = Math.max(pulls, fighter.remotePulls);
   if (tosses > fighter.remoteTosses && Array.isArray(remote.toss)) {
@@ -242,8 +251,8 @@ export class Mirror {
 
     for (const cell of to.broken) crumble(world, cell);
     for (const crack of to.cracks) {
-      const cell = Math.floor(crack / 10);
-      if (world.map.solid[cell]) world.map.cracks.set(cell, (crack % 10) / 10 + 0.05);
+      const cell = Math.floor(crack / CRACK_STEPS);
+      if (world.map.solid[cell]) world.map.cracks.set(cell, ((crack % CRACK_STEPS) + 0.5) / CRACK_STEPS);
     }
 
     const known = new Map(world.fighters.map((fighter) => [fighter.id, fighter]));
@@ -268,10 +277,12 @@ export class Mirror {
 
   private place(fighter: Fighter, from: FighterRow, to: FighterRow, part: number, dt: number): void {
     const wasAlive = fighter.alive;
-    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths, blind, grenades, gun] = to;
+    const [, , , marks, toX, toY, toAim, hp, ammo, reloading, shield, respawnIn, kills, deaths, blind, grenades, gun, armor] = to;
     Object.assign(fighter, { human: (marks & HUMAN) > 0, alive: (marks & ALIVE) > 0, hp, ammo, kills, deaths });
     Object.assign(fighter, { reloading: reloading / 10, shield: shield / 10, respawnIn: respawnIn / 10, blind: blind / 10 });
     fighter.gun = gunOf(gun);
+    fighter.helmet = Math.min(ARMOR.helmet.points, Math.floor(armor / 100));
+    fighter.vest = Math.min(ARMOR.vest.points, armor % 100);
     fighter.grenades = [Math.floor(grenades / 100), Math.floor(grenades / 10) % 10, grenades % 10];
 
     // Po powrocie do gry postać pojawia się w nowym miejscu, a nie sunie przez mapę.

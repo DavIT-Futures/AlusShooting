@@ -93,6 +93,11 @@ export const sound = {
     if (kind === 2) tone(3100, 2900, 1.6, 'sine', 0.09 * near, 0.1);
   },
   hit: () => tone(1150, 900, 0.05, 'square', 0.09),
+  /** Kula w hełm albo kamizelkę. */
+  armor: () => {
+    tone(2600, 1700, 0.07, 'triangle', 0.16);
+    noise(0.05, 0.12, 3500);
+  },
   hurt: () => tone(190, 70, 0.16, 'sawtooth', 0.16),
   out: () => {
     tone(660, 660, 0.07, 'square', 0.1);

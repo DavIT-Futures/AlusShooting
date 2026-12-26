@@ -1,5 +1,6 @@
 import { version } from '../package.json';
-import { gunCode, gunOf, GUNS, MOD_INFO, MODS, type GunId, type ModId } from './game/guns.ts';
+import { GEAR, MOST_MEDKITS, type GearId } from './game/gear.ts';
+import { GUN_TYPES, gunCode, gunOf, GUNS, MOD_INFO, MODS, type GunId, type GunType, type ModId } from './game/guns.ts';
 import { MAPS } from './game/maps.ts';
 import { ROUNDS, type Config, type Fighter, type World } from './game/world.ts';
 import { nameOf } from './hud.ts';
@@ -10,7 +11,7 @@ import { change, settings, type Difficulty, type FireMode, type ModeId, type Rou
 import { sound } from './sound.ts';
 import type { Update } from './updates.ts';
 import { LOOKS } from './view/figures.ts';
-import { gunPicture } from './view/gunArt.ts';
+import { gearPicture, gunPicture } from './view/gunArt.ts';
 import { drawMap } from './view/mapArt.ts';
 
 export interface MenuActions {
@@ -272,8 +273,8 @@ export class Menu {
     );
     const help = element('p', 'about');
     help.textContent = t({
-      pl: 'Lewe kółko: chodzenie. Czerwone kółko: celowanie, a mocno wychylone strzela. Granat: dotknij, żeby rzucić, albo przeciągnij, żeby wycelować. Na komputerze: WASD, mysz, G granat, Q zmiana granatu, F latarka, R przeładowanie.',
-      en: 'Left circle: walk. Red circle: aim, and push it far to shoot. Grenade: tap to throw, or drag to aim. On a computer: WASD, mouse, G grenade, Q switch grenade, F flashlight, R reload.',
+      pl: 'Lewe kółko: chodzenie. Czerwone kółko: celowanie, a mocno wychylone strzela. Granat: dotknij, żeby rzucić, albo przeciągnij, żeby wycelować. Na komputerze: WASD, mysz, G granat, Q zmiana granatu, F latarka, R przeładowanie, H apteczka, V, E, C i kółko myszy: kamera.',
+      en: 'Left circle: walk. Red circle: aim, and push it far to shoot. Grenade: tap to throw, or drag to aim. On a computer: WASD, mouse, G grenade, Q switch grenade, F flashlight, R reload, H medkit, V, E, C and the wheel: camera.',
     });
     this.show('options', header(t({ pl: 'Opcje', en: 'Options' }), () => this.back()), choices, help);
   }
@@ -281,6 +282,7 @@ export class Menu {
   /** Kupowanie broni i dodatków. `shown` to broń, którą gracz właśnie ogląda. */
   armory(back: () => void, shown: GunId = settings.gun): void {
     this.back = back;
+    const type = GUNS.find((gun) => gun.id === shown)!.type;
     const again = (id = shown) => {
       const at = this.root.querySelector('.guns')?.scrollLeft ?? 0;
       this.armory(back, id);
@@ -289,7 +291,7 @@ export class Menu {
     const list = element('div', 'guns');
     list.setAttribute('role', 'radiogroup');
     list.ariaLabel = t({ pl: 'Broń', en: 'Weapon' });
-    for (const gun of GUNS) {
+    for (const gun of GUNS.filter((one) => one.type === type)) {
       const own = settings.guns[gun.id];
       const card = element('button', 'gun') as HTMLButtonElement;
       card.type = 'button';
@@ -297,7 +299,7 @@ export class Menu {
       card.ariaChecked = String(gun.id === shown);
       card.innerHTML = gunPicture(gun.id, own?.on);
       const name = element('b', '');
-      name.textContent = t(gun.name);
+      name.textContent = gun.name;
       const state = element('small', gun.id === settings.gun ? 'chosen' : '');
       state.textContent = gun.id === settings.gun ? t({ pl: 'W ręku', en: 'Equipped' }) : own ? t({ pl: 'Masz', en: 'Owned' }) : cash(gun.price);
       card.append(name, state);
@@ -332,10 +334,66 @@ export class Menu {
     for (const id of MODS) mods.append(modButton(shown, id, () => again()));
     const detail = element('div', 'gun-detail');
     detail.append(picture, gunStats(gunCode(shown, own?.on)), mods);
+    this.show('armory', this.armoryHeader(back, type), list, detail);
+    list.querySelector('[aria-checked="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }
+
+  /** Zakładki z typami broni i ekwipunkiem. */
+  private armoryHeader(back: () => void, shown: GunType | 'gear'): HTMLElement {
+    const tabs = element('div', 'group tabs');
+    tabs.setAttribute('role', 'tablist');
+    const add = (id: GunType | 'gear', label: string, open: () => void) => {
+      const tab = element('button', '') as HTMLButtonElement;
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.ariaSelected = String(id === shown);
+      tab.textContent = label;
+      tab.addEventListener('click', () => {
+        sound.tap();
+        open();
+      });
+      tabs.append(tab);
+    };
+    for (const type of Object.keys(GUN_TYPES) as GunType[]) {
+      const guns = GUNS.filter((gun) => gun.type === type);
+      // Najpierw broń w ręku, potem ostatnia kupiona, a na końcu najtańsza.
+      const first = guns.find((gun) => gun.id === settings.gun) ?? guns.filter((gun) => settings.guns[gun.id]).at(-1) ?? guns[0]!;
+      add(type, t(GUN_TYPES[type]), () => this.armory(back, first.id));
+    }
+    add('gear', t({ pl: 'Ekwipunek', en: 'Gear' }), () => this.gear(back));
     const money = element('b', 'money');
     money.textContent = cash(settings.money);
-    this.show('armory', header(t({ pl: 'Zbrojownia', en: 'Armory' }), () => this.back(), money), list, detail);
-    list.querySelector('[aria-checked="true"]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    const result = element('header', '');
+    const arrow = button('‹', () => this.back(), 'back');
+    arrow.ariaLabel = t({ pl: 'Wróć', en: 'Back' });
+    result.append(arrow, tabs, money);
+    return result;
+  }
+
+  /** Apteczki, hełm i kamizelka. */
+  private gear(back: () => void): void {
+    this.back = back;
+    const list = element('div', 'gear');
+    for (const { id, name, about, price } of GEAR) {
+      const card = element('div', 'gear-card');
+      card.innerHTML = gearPicture(id);
+      const text = element('p', 'about');
+      text.textContent = t(about);
+      const full = id === 'medkit' ? settings.medkits >= MOST_MEDKITS : settings[id];
+      const missing = price - settings.money;
+      const label = full
+        ? id === 'medkit' ? t({ pl: 'Masz komplet', en: 'You are full' }) : t({ pl: 'Masz na sobie', en: 'You are wearing it' })
+        : missing > 0 ? t({ pl: `Brakuje ${cash(missing)}`, en: `You need ${cash(missing)} more` }) : t({ pl: `Kup za ${cash(price)}`, en: `Buy for ${cash(price)}` });
+      const buy = button(label, () => {
+        change({ money: settings.money - price, ...bought(id) });
+        sound.money();
+        this.gear(back);
+      }, 'primary');
+      buy.disabled = full || missing > 0;
+      card.append(heading(t(name) + (id === 'medkit' ? `: ${settings.medkits} / ${MOST_MEDKITS}` : '')), text, buy);
+      list.append(card);
+    }
+    this.show('armory', this.armoryHeader(back, 'gear'), list);
   }
 
   pause(together = false, room: HostRoom | null = null, details = ''): void {
@@ -445,6 +503,10 @@ function table(world: World, player: Fighter): HTMLElement {
     row.insertCell().textContent = String(fighter.deaths);
   }
   return wrap;
+}
+
+function bought(id: GearId): Partial<typeof settings> {
+  return id === 'medkit' ? { medkits: settings.medkits + 1 } : { [id]: true };
 }
 
 /** Dodatek do broni: najpierw się go kupuje, a potem można go zakładać i zdejmować. */

@@ -1,5 +1,7 @@
 import { areEnemies, GRENADES, type GrenadeKind, MAX_HP, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { ARMOR } from './game/gear.ts';
 import { t } from './language.ts';
+import { FARTHEST, NEAREST, settings } from './settings.ts';
 import { LOOKS } from './view/figures.ts';
 
 const KIND_NAMES = {
@@ -24,6 +26,10 @@ export class Hud {
   private readonly grenade: HTMLElement;
   private readonly grenadesLeft: HTMLElement;
   private readonly kindName: HTMLElement;
+  private readonly medkit: HTMLElement;
+  private readonly medkitsLeft: HTMLElement;
+  private readonly armor: HTMLElement;
+  private readonly panel: HTMLElement;
   private noticeUntil = 0;
   private shown = new Map<HTMLElement, string>();
 
@@ -40,6 +46,10 @@ export class Hud {
     this.grenade = find('.grenade');
     this.grenadesLeft = find('.grenade b');
     this.kindName = find('.kind');
+    this.medkit = find('.medkit');
+    this.medkitsLeft = find('.medkit b');
+    this.armor = find('.armor');
+    this.panel = find('.camera-panel');
   }
 
   start(): void {
@@ -50,10 +60,36 @@ export class Hud {
     this.root.querySelector('.reload')!.ariaLabel = t({ pl: 'Przeładuj', en: 'Reload' });
     this.root.querySelector('.trigger')!.ariaLabel = t({ pl: 'Strzał', en: 'Shoot' });
     this.grenade.ariaLabel = t({ pl: 'Rzuć granat', en: 'Throw a grenade' });
+    this.medkit.ariaLabel = t({ pl: 'Użyj apteczki', en: 'Use a medkit' });
+    this.root.querySelector('.round.camera')!.ariaLabel = t({ pl: 'Kamera', en: 'Camera' });
+    this.panel.hidden = true;
+    this.root.classList.remove('camera-open');
+    this.camera();
     this.root.querySelector('.pause')!.ariaLabel = t({ pl: 'Pauza', en: 'Pause' });
   }
 
-  update(world: World, player: Fighter, kind: GrenadeKind): void {
+  /** Otwiera albo zamyka przyciski kamery. Gra idzie dalej, więc od razu widać zmianę. */
+  toggleCamera(): void {
+    this.panel.hidden = !this.panel.hidden;
+    this.root.classList.toggle('camera-open', !this.panel.hidden);
+  }
+
+  /** Napisy na przyciskach kamery. */
+  camera(): void {
+    const labels = {
+      view: settings.view === 'iso' ? t({ pl: 'Z góry', en: 'Top' }) : t({ pl: 'Z ukosa', en: 'Angled' }),
+      turn: t({ pl: 'Obróć', en: 'Turn' }),
+      tilt: { low: t({ pl: 'Kąt: niski', en: 'Angle: low' }), middle: t({ pl: 'Kąt: średni', en: 'Angle: mid' }), high: t({ pl: 'Kąt: wysoki', en: 'Angle: high' }) }[settings.tilt],
+      closer: t({ pl: 'Przybliż', en: 'Closer' }),
+      farther: t({ pl: 'Oddal', en: 'Farther' }),
+    };
+    for (const [name, label] of Object.entries(labels)) this.panel.querySelector(`.${name}`)!.textContent = label;
+    this.panel.querySelector('.closer')!.classList.toggle('empty', settings.zoom >= NEAREST);
+    this.panel.querySelector('.farther')!.classList.toggle('empty', settings.zoom <= FARTHEST);
+  }
+
+  /** `medkitWait` to sekundy do następnej apteczki z ekwipunku. */
+  update(world: World, player: Fighter, kind: GrenadeKind, medkitWait: number): void {
     const hp = Math.max(0, Math.ceil(player.hp));
     this.bar.style.scale = `${hp / MAX_HP} 1`;
     this.root.classList.toggle('weak', player.alive && hp <= 35);
@@ -64,6 +100,16 @@ export class Hud {
     this.write(this.kindName, t(KIND_NAMES[kind]));
     this.grenade.dataset.kind = kind;
     this.grenade.classList.toggle('empty', left === 0);
+    this.medkit.hidden = settings.medkits === 0 && medkitWait <= 0;
+    this.write(this.medkitsLeft, medkitWait > 0 ? `${Math.ceil(medkitWait)} s` : String(settings.medkits));
+    this.medkit.classList.toggle('empty', medkitWait > 0 || settings.medkits === 0 || player.hp >= MAX_HP);
+    this.medkit.classList.toggle('needed', player.alive && hp <= 45 && medkitWait <= 0 && settings.medkits > 0);
+    this.armor.hidden = !settings.helmet && !settings.vest;
+    for (const part of ['helmet', 'vest'] as const) {
+      const bar = this.armor.querySelector<HTMLElement>(`.${part}`)!;
+      bar.hidden = !settings[part];
+      bar.querySelector<HTMLElement>('i')!.style.scale = `${player[part] / ARMOR[part].points} 1`;
+    }
     this.light.classList.toggle('on', player.light);
     this.write(this.score, scoreLine(world, player));
     if (!player.alive && !world.over) {

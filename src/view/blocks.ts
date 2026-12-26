@@ -3,16 +3,10 @@ import { darken, tone } from './colors.ts';
 import type { Shade } from './lights.ts';
 import { randomFor } from './mapArt.ts';
 import type { Projection } from './projection.ts';
+import { edgeOf, SIDES, type Hole, type Ruins } from './ruins.ts';
 import { DAMAGE_STEPS, FACE_HEIGHT, holeSprite, crackSprite, looks, THING_HEIGHT, thingFace, thingTop, wallFace, wallStyle, wallTop, type Look, type WallExtra } from './textures.ts';
 
 type Ctx = CanvasRenderingContext2D;
-
-/** Ślad po kuli na boku ściany. `u` to miejsce wzdłuż boku, a `v` od góry. */
-export interface Hole {
-  u: number;
-  v: number;
-  variant: number;
-}
 
 export interface Solid {
   cell: number;
@@ -24,11 +18,10 @@ export interface Solid {
   color: string;
   look: Look | null;
   variant: number;
-  extraLeft: WallExtra;
-  extraRight: WallExtra;
-  /** Czy widać bok od strony +x i od strony +y. */
-  right: boolean;
-  left: boolean;
+  /** Ozdoby, pola przed bokami i to, czy widać bok. Kolejność boków jak w `SIDES`. */
+  extras: WallExtra[];
+  fronts: number[];
+  open: boolean[];
 }
 
 /** Obraz, bluszcz albo rura na ścianie, zależnie od tego, co jest przed nią. */
@@ -66,10 +59,12 @@ export function solidsOf(map: GameMap): Solid[] {
       look,
       color: look?.color ?? style.plaster ?? style.color,
       variant: Math.floor(random() * 4),
-      extraLeft: extraFor(map, cell + map.columns, random),
-      extraRight: extraFor(map, cell + 1, random),
-      right: column < map.columns - 1 && heightOf(cell + 1) < height,
-      left: row < map.rows - 1 && heightOf(cell + map.columns) < height,
+      extras: SIDES.map(([dx, dy]) => extraFor(map, cell + dx + dy * map.columns, random)),
+      fronts: SIDES.map(([dx, dy]) => cell + dx + dy * map.columns),
+      open: SIDES.map(([dx, dy]) => {
+        const inside = column + dx >= 0 && row + dy >= 0 && column + dx < map.columns && row + dy < map.rows;
+        return !inside || heightOf(cell + dx + dy * map.columns) < height;
+      }),
     });
   });
   return list;
@@ -85,39 +80,58 @@ export function damageLevel(map: GameMap, cell: number): number {
  * Pudełko z dwoma widocznymi bokami. Każdy bok jest tak jasny, jak podłoga tuż przed nim.
  * `ghost` to uproszczony rysunek ściany, przez którą widać ludzika.
  */
-export function drawSolid(ctx: Ctx, view: Projection, shade: Shade, map: GameMap, solid: Solid, holes: Map<number, Hole[]>, ghost: boolean): void {
+export function drawSolid(ctx: Ctx, view: Projection, shade: Shade, map: GameMap, solid: Solid, holes: Map<number, Hole[]>, ruins: Ruins, ghost: boolean): void {
   if (solid.block === 'tree') return drawTree(ctx, view, shade, solid);
-  const { x, y, look, cell, variant } = solid;
+  const { x, y, look, cell, variant, height } = solid;
   const wall = solid.block === 'wall';
-  const level = damageLevel(map, cell);
-  // Mocno ostrzelana ściana traci górne rzędy cegieł.
-  const lost = wall ? Math.max(0, level - 5) * 6 : 0;
-  const height = solid.height - lost;
-  const far = TILE + 7;
-  const right = solid.right ? [shade.at(x + far, y + TILE - 8), shade.at(x + far, y + 8)] : null;
-  const left = solid.left ? [shade.at(x + 8, y + far), shade.at(x + TILE - 8, y + far)] : null;
+  const { rise } = view;
+  const sides = [view.turn, (view.turn + 1) % 4];
+  // Przez dziurę w sąsiedniej ścianie widać też bok, który normalnie jest zasłonięty.
+  const dark = sides.map((side) => {
+    if (!solid.open[side] && !(wall && ruins.has(solid.fronts[side]!) && map.block[solid.fronts[side]!])) return null;
+    const [dx, dy] = SIDES[side]!;
+    const [ax, ay, bx, by] = edgeOf(side, x, y, TILE);
+    const [stepX, stepY] = [((bx - ax) / TILE) * 8, ((by - ay) / TILE) * 8];
+    return [shade.at(ax + dx * 7 + stepX, ay + dy * 7 + stepY), shade.at(bx + dx * 7 - stepX, by + dy * 7 - stepY)];
+  });
+  // Góra jest widoczna także w nocy, ale słabo, żeby było wiadomo, gdzie stoją ściany.
+  const lit = Math.min(...dark.flatMap((pair) => pair ?? [0.72]));
+  const top = shade.night ? (wall ? 0.48 + lit * 0.38 : 0.2 + lit * 0.72) : 0.08;
 
-  const side = (from: number[], to: number[], dark: number[], own: number, face: number, image: HTMLCanvasElement) => {
-    const a = view.point(from[0]!, from[1]!);
-    const b = view.point(to[0]!, to[1]!);
+  if (wall && ruins.has(cell)) {
+    const [left, right] = dark.map((pair) => (pair ? (pair[0]! + pair[1]!) / 2 : lit));
+    ruins.draw(ctx, view, map, cell, variant, solid.extras, holes, [left!, right!, top]);
+    return;
+  }
+
+  const level = damageLevel(map, cell);
+  const side = (side: number, light: number[], own: number, image: HTMLCanvasElement) => {
+    const [ax, ay, bx, by] = edgeOf(side, x, y, TILE);
+    const a = view.point(ax, ay);
+    const b = view.point(bx, by);
     view.upright(ctx);
-    ctx.transform((b.x - a.x) / TILE, (b.y - a.y) / TILE, 0, 1, a.x, a.y - FACE_HEIGHT);
-    const top = FACE_HEIGHT - height;
-    const [first, last] = dark.map((value) => 1 - (1 - value) * (1 - own)) as [number, number];
+    ctx.transform((b.x - a.x) / TILE, (b.y - a.y) / TILE, 0, rise, a.x, a.y - FACE_HEIGHT * rise);
+    const from = FACE_HEIGHT - height;
+    const [first, last] = light.map((value) => 1 - (1 - value) * (1 - own)) as [number, number];
     if (ghost) {
       ctx.fillStyle = darken(solid.color, first);
-      ctx.fillRect(0, top, TILE, height);
+      ctx.fillRect(0, from, TILE, height);
       return;
     }
     const density = image.width / TILE;
-    ctx.drawImage(image, 0, top * density, image.width, height * density, 0, top, TILE + 0.4, height);
-    for (const hole of holes.get(cell * 2 + face) ?? []) {
-      if (hole.v > top + 3) ctx.drawImage(holeSprite(map, solid.block, hole.variant), hole.u - 6, hole.v - 6, 12, 12);
+    // Przedmiot oglądany z tyłu to lustrzane odbicie przodu.
+    const mirrored = look !== null && side > 1;
+    if (mirrored) ctx.transform(-1, 0, 0, 1, TILE, 0);
+    ctx.drawImage(image, 0, from * density, image.width, height * density, mirrored ? -0.4 : 0, from, TILE + 0.4, height);
+    if (mirrored) ctx.transform(-1, 0, 0, 1, TILE, 0);
+    for (const hole of holes.get(cell * 4 + side) ?? []) {
+      if (hole.v > from + 3) ctx.drawImage(holeSprite(map, solid.block, hole.variant), hole.u - 6, hole.v - 6, 12, 12);
     }
-    if (!wall && level > 1) {
+    if (level > 1) {
+      const alpha = ctx.globalAlpha;
       ctx.globalAlpha = level / DAMAGE_STEPS;
-      ctx.drawImage(crackSprite(level), 0, top, TILE, height);
-      ctx.globalAlpha = 1;
+      ctx.drawImage(crackSprite(level), 0, from, TILE, height);
+      ctx.globalAlpha = alpha;
     }
     if (Math.abs(first - last) < 0.04) ctx.fillStyle = `rgba(5, 7, 22, ${first})`;
     else {
@@ -126,27 +140,28 @@ export function drawSolid(ctx: Ctx, view: Projection, shade: Shade, map: GameMap
       gradient.addColorStop(1, `rgba(5, 7, 22, ${last})`);
       ctx.fillStyle = gradient;
     }
-    ctx.fillRect(0, top, TILE + 0.4, height);
+    ctx.fillRect(0, from, TILE + 0.4, height);
   };
-  if (left) side([x, y + TILE], [x + TILE, y + TILE], left, 0.26, 0, look ? thingFace(look, false) : wallFace(map, variant, solid.extraLeft, level));
-  if (right) side([x + TILE, y + TILE], [x + TILE, y], right, 0.06, 1, look ? thingFace(look, true) : wallFace(map, (variant + 1) % 4, solid.extraRight, level));
+  sides.forEach((one, i) => {
+    const light = dark[i];
+    if (light) side(one, light, i ? 0.06 : 0.26, look ? thingFace(look, one % 2 === 1) : wallFace(map, (variant + one) % 4, solid.extras[one]!, 0));
+  });
 
-  // Góra jest widoczna także w nocy, ale słabo, żeby było wiadomo, gdzie stoją ściany.
-  const lit = Math.min(...(left ?? [0.72]), ...(right ?? [0.72]));
-  const top = shade.night ? (wall ? 0.48 + lit * 0.38 : 0.2 + lit * 0.72) : 0.08;
   view.floor(ctx, view.scale, height);
   if (ghost) {
     ctx.fillStyle = darken(tone(solid.color, 0.1), top);
     ctx.fillRect(x, y, TILE + 0.6, TILE + 0.6);
     return;
   }
-  ctx.drawImage(look ? thingTop(look) : wallTop(map, variant, level), x, y, TILE + 0.6, TILE + 0.6);
+  ctx.drawImage(look ? thingTop(look) : wallTop(map, variant, 0), x, y, TILE + 0.6, TILE + 0.6);
   ctx.fillStyle = `rgba(5, 7, 22, ${top})`;
   ctx.fillRect(x, y, TILE + 0.6, TILE + 0.6);
-  if (wall && level < 4) {
-    ctx.fillStyle = darken(tone(solid.color, 0.35), top);
-    if (solid.right) ctx.fillRect(x + TILE - 3, y, 3, TILE);
-    if (solid.left) ctx.fillRect(x, y + TILE - 3, TILE, 3);
+  if (!wall) return;
+  ctx.fillStyle = darken(tone(solid.color, 0.35), top);
+  for (const one of sides) {
+    if (!solid.open[one]) continue;
+    if (one % 2) ctx.fillRect(one === 1 ? x + TILE - 3 : x, y, 3, TILE);
+    else ctx.fillRect(x, one === 0 ? y + TILE - 3 : y, TILE, 3);
   }
 }
 
@@ -154,8 +169,10 @@ function drawTree(ctx: Ctx, view: Projection, shade: Shade, solid: Solid): void 
   const [x, y] = [solid.x + TILE / 2, solid.y + TILE / 2];
   const dark = Math.min(shade.at(x + 32, y), shade.at(x, y + 32), shade.at(x - 32, y), shade.at(x, y - 32));
   const random = randomFor(solid.cell + 1);
-  const base = view.point(x, y);
+  const spot = view.point(x, y);
+  const base = { x: 0, y: 0 };
   view.upright(ctx);
+  ctx.transform(1, 0, 0, view.rise, spot.x, spot.y);
   // Pień z korzeniami i jaśniejszą stroną
   ctx.fillStyle = darken('#5a3d24', dark);
   ctx.beginPath();

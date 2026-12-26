@@ -15,6 +15,12 @@ export class Minimap {
   private map: GameMap | null = null;
   private broken = 0;
   private iso = false;
+  /** Obrót taki jak w widoku gry: cosinus i sinus jako 1 albo -1 oraz przesunięcie. */
+  private turn = -1;
+  private cos = 1;
+  private sin = 1;
+  private shiftX = 0;
+  private shiftY = 0;
   private scale = 1;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -23,10 +29,15 @@ export class Minimap {
   }
 
   private prepare(map: GameMap): void {
-    if (this.map === map && this.broken === map.broken.size && this.iso === (settings.view === 'iso')) return;
+    if (this.map === map && this.broken === map.broken.size && this.iso === (settings.view === 'iso') && this.turn === settings.turn) return;
     this.map = map;
     this.broken = map.broken.size;
     this.iso = settings.view === 'iso';
+    this.turn = settings.turn;
+    this.cos = this.turn === 0 || this.turn === 3 ? 1 : -1;
+    this.sin = this.turn < 2 ? 1 : -1;
+    this.shiftX = (this.cos < 0 ? map.width : 0) + (this.sin > 0 ? map.height : 0);
+    this.shiftY = (this.sin < 0 ? map.width : 0) + (this.cos < 0 ? map.height : 0);
     // Z ukosa mapka jest obrócona tak samo jak gra.
     this.scale = PIXELS / (this.iso ? map.width + map.height : map.width);
     for (const canvas of [this.canvas, this.walls]) {
@@ -35,7 +46,7 @@ export class Minimap {
     }
     const ctx = this.walls.getContext('2d')!;
     const size = this.scale * TILE;
-    if (this.iso) ctx.setTransform(1, TILT, -1, TILT, map.height * this.scale, 0);
+    if (this.iso) ctx.setTransform(this.cos, this.sin * TILT, -this.sin, this.cos * TILT, this.shiftX * this.scale, this.shiftY * TILT * this.scale);
     const colors = { wall: '#8e9ac4', crate: '#9a7440', tree: '#4d8a55', furniture: '#4a5480', water: '#3c86a8' };
     map.block.forEach((block, cell) => {
       ctx.fillStyle = block ? colors[block] : map.indoor[cell] ? 'rgba(36, 44, 82, 0.9)' : 'rgba(20, 26, 52, 0.9)';
@@ -44,8 +55,8 @@ export class Minimap {
   }
 
   private spot(x: number, y: number): [number, number] {
-    const { scale } = this;
-    return this.iso ? [(x - y + this.map!.height) * scale, (x + y) * TILT * scale] : [x * scale, y * scale];
+    const { scale, cos, sin } = this;
+    return this.iso ? [(x * cos - y * sin + this.shiftX) * scale, (x * sin + y * cos + this.shiftY) * TILT * scale] : [x * scale, y * scale];
   }
 
   draw(world: World): void {

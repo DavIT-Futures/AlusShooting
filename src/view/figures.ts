@@ -17,6 +17,9 @@ export const LOOKS = [
 ];
 
 const OUTLINE = '#1a1d2e';
+const HELMET_COLOR = '#4c5a3c';
+const HELMET_LIGHT = '#66774f';
+const VEST_COLOR = '#3d4a35';
 
 /** Ludzik widziany z góry. Patrzy w prawo, a obraca go `aim`. */
 export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
@@ -50,8 +53,8 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
   box(ctx, 10 - recoil, -4, barrel - 10, 8, 2);
   if (gun.quiet) box(ctx, barrel - recoil, -5, 11, 10, 2);
   if (!short) {
-    ctx.fillStyle = gun.id === 'shotgun' || gun.id === 'sniper' ? '#8a5a30' : '#4d566f';
-    box(ctx, 14 - recoil, gun.id === 'heavy' ? -8 : -6, gun.id === 'heavy' ? 19 : 13, gun.id === 'heavy' ? 16 : 12, 3);
+    ctx.fillStyle = gun.wood ? '#8a5a30' : '#4d566f';
+    box(ctx, 14 - recoil, gun.type === 'heavy' ? -8 : -6, gun.type === 'heavy' ? 19 : 13, gun.type === 'heavy' ? 16 : 12, 3);
   }
   ctx.fillStyle = fighter.light ? '#fff0b0' : '#8a93a8';
   box(ctx, (short ? 24 : 30) - recoil, 4, 9, 6, 2);
@@ -64,6 +67,10 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
   ctx.ellipse(-1, 0, 12, 21, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+  if (fighter.vest > 0) {
+    ctx.fillStyle = VEST_COLOR;
+    box(ctx, -11, -13, 20, 26, 6);
+  }
   limb(ctx, 3, -16, 27 - recoil, -4, look.shirt);
   limb(ctx, 3, 16, 17 - recoil, 5, look.shirt);
   ctx.fillStyle = '#f3c79b';
@@ -77,14 +84,15 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
 
   // Głowa w czapce z daszkiem
   ctx.lineWidth = 3;
-  ctx.fillStyle = look.hat;
+  const helmet = fighter.helmet > 0;
+  ctx.fillStyle = helmet ? HELMET_COLOR : look.hat;
   ctx.beginPath();
   ctx.ellipse(8, 0, 10, 8.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = look.dark;
+  ctx.fillStyle = helmet ? HELMET_LIGHT : look.dark;
   ctx.beginPath();
-  ctx.arc(0, 0, 12, 0, Math.PI * 2);
+  ctx.arc(0, 0, helmet ? 13.5 : 12, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
@@ -146,12 +154,17 @@ export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, da
     ctx.fillStyle = paint(z === 14 ? '#22263a' : z < 21 ? look.dark : look.shirt);
     const slim = z > 25 ? 3 : 0;
     ellipse(ctx, -1, 0, 10 - slim / 2, 17 - slim);
+    if (fighter.vest > 0 && z >= 16 && z <= 26) {
+      // Kamizelka z kieszeniami na piersi
+      ctx.fillStyle = paint(z === 18 || z === 20 ? tone(VEST_COLOR, 0.18) : VEST_COLOR);
+      ellipse(ctx, 0, 0, 11.5 - slim / 2, 13.5);
+    }
     if (z >= 20 && z <= 24) {
       thick(ctx, 2, -14, 25 - recoil, -3, 8, paint(look.shirt));
       thick(ctx, 2, 14, 15 - recoil, 4, 8, paint(look.shirt));
-      const wide = gun.id === 'heavy' ? 9 : 6;
+      const wide = gun.type === 'heavy' ? 9 : 6;
       const barrel = gun.quiet ? gun.tip - 11 : gun.tip;
-      ctx.fillStyle = paint(z < 23 ? '#262b3d' : gun.id === 'shotgun' || gun.id === 'sniper' ? '#8a5a30' : '#4d566f');
+      ctx.fillStyle = paint(z < 23 ? '#262b3d' : gun.wood ? '#8a5a30' : '#4d566f');
       ctx.fillRect(8 - recoil, -wide / 2, (z < 23 ? barrel : barrel * 0.62) - 8, wide);
       if (gun.quiet) {
         ctx.fillStyle = paint('#3a4259');
@@ -163,7 +176,7 @@ export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, da
     }
   }
 
-  if (gun.id === 'sniper') {
+  if (gun.type === 'sniper') {
     layer(28 + bounce, fighter.aim);
     ctx.fillStyle = paint('#1d2130');
     ctx.fillRect(14 - recoil, -2.5, 14, 5);
@@ -172,7 +185,13 @@ export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, da
   for (let z = 29; z <= 41; z += 2) {
     layer(z + bounce, fighter.aim);
     const hat = z >= 35;
-    ctx.fillStyle = paint(hat ? (z > 38 ? look.shirt : look.hat) : '#f3c79b');
+    const helmet = fighter.helmet > 0;
+    ctx.fillStyle = paint(hat ? (helmet ? (z > 37 ? HELMET_LIGHT : HELMET_COLOR) : z > 38 ? look.shirt : look.hat) : '#f3c79b');
+    if (helmet && hat) {
+      // Hełm jest szerszy niż czapka i zachodzi na boki głowy.
+      ellipse(ctx, z === 35 ? 1.5 : 0, 0, z > 40 ? 8 : z > 38 ? 10.5 : 12.5, z > 40 ? 8 : z > 38 ? 10.5 : 12);
+      continue;
+    }
     if (z === 35) ellipse(ctx, 8, 0, 9, 8);
     ellipse(ctx, 0, 0, z > 40 ? 6.5 : z > 38 ? 9 : 10, z > 40 ? 6.5 : z > 38 ? 9 : 10);
     if (z === 33) {

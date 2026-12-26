@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canSee, cellCenter, findPath, lightShape, raycast } from '../src/game/geometry.ts';
+import { ARMOR, HELMET, VEST } from '../src/game/gear.ts';
 import { gunCode, GUNS, gunOf } from '../src/game/guns.ts';
 import { MAPS, TILE } from '../src/game/maps.ts';
 import { applyRemote, Mirror, Recorder } from '../src/net/mirror.ts';
-import { addHuman, createWorld, equip, handToBot, isVisible, laserOf, update, type Config, type World } from '../src/game/world.ts';
+import { addHuman, createWorld, equip, handToBot, isVisible, laserOf, update, wear, type Config, type World } from '../src/game/world.ts';
 
 const base: Config = { map: 'house', time: 'day', mode: 'deathmatch', difficulty: 'normal', opponents: 5, length: 'normal' };
 
@@ -111,7 +112,7 @@ test('drugi telefon pokazuje tę samą grę i steruje swoim ludzikiem', () => {
   for (let i = 0; i < 60 * 30; i++) {
     if (mirror.world.player) Object.assign(mirror.world.player.controls, { moveX: Math.sin(i / 50), moveY: 0, aim: i / 60, fire: true });
     const own = mirror.world.player?.controls;
-    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0], gun: 0 });
+    if (own) applyRemote(remote, { x: own.moveX, y: own.moveY, aim: own.aim, fire: own.fire, reload: false, light: true, pulls: 0, tosses: 0, heals: 0, toss: [0, 0, 0], gun: 0, gear: 0 });
     update(host, 1 / 60);
     // Tak jak na łączu: wiadomość to tekst, a stan idzie co trzecią klatkę.
     recorder.note(host.events);
@@ -204,7 +205,7 @@ test('granat wybuchowy rani, oślepiający oślepia, a dymny zasłania', () => {
 test('zgubione wiadomości nie zjadają strzałów z przycisku', () => {
   const world = createWorld(base, ['Tata', 'Aluś']);
   const remote = world.fighters[1]!;
-  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0 };
+  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, tosses: 0, heals: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0 };
   applyRemote(remote, { ...message, pulls: 40 });
   assert.equal(remote.controls.pulls, 0);
   applyRemote(remote, { ...message, pulls: 41 });
@@ -285,4 +286,40 @@ test('ostrzelana ściana pęka powoli, a karabin niszczy ją dużo szybciej niż
   const [rifle, pistol] = [shotsToBreak('rifle'), shotsToBreak('pistol')];
   assert.ok(rifle > 30 && rifle < 60, `karabin ${rifle}`);
   assert.ok(pistol > 100 && pistol < 160, `pistolet ${pistol}`);
+});
+
+test('hełm i kamizelka biorą na siebie część obrażeń, aż się zużyją', () => {
+  const shoot = (gear: number, side: number) => {
+    const { world, player, enemy } = duel(3);
+    wear(enemy, gear);
+    player.y += side;
+    player.controls.pulls = 1;
+    run(world, 0.5);
+    return enemy;
+  };
+  assert.equal(shoot(0, 14).hp, 76);
+  assert.ok(shoot(VEST, 14).hp > 85);
+  assert.equal(shoot(HELMET, 14).hp, 76);
+  const head = shoot(HELMET, 0);
+  assert.ok(head.hp > shoot(0, 0).hp + 25);
+  assert.ok(head.helmet < ARMOR.helmet.points);
+  // W trakcie walki nie da się naprawić kamizelki ponownym założeniem.
+  const { world, player } = duel(3);
+  player.controls.pulls = 1;
+  run(world, 0.1);
+  wear(player, VEST);
+  assert.equal(player.vest, 0);
+});
+
+test('własna apteczka leczy raz, także na prośbę drugiego telefonu', () => {
+  const world = createWorld({ ...base, opponents: 0 }, ['Tata', 'Aluś']);
+  const remote = world.fighters[1]!;
+  const message = { x: 0, y: 0, aim: 0, fire: false, reload: false, light: true, pulls: 0, tosses: 0, toss: [0, 0, 0] as [number, number, number], gun: 0, gear: 0 };
+  applyRemote(remote, { ...message, heals: 3 });
+  Object.assign(remote, { hp: 20, sinceHurt: 0 });
+  for (let i = 0; i < 5; i++) {
+    applyRemote(remote, { ...message, heals: 4 });
+    run(world, 0.05);
+  }
+  assert.equal(remote.hp, 80);
 });

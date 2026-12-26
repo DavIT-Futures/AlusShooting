@@ -2,13 +2,16 @@ import type { Point } from '../game/maps.ts';
 import type { ViewMode } from '../settings.ts';
 
 const ZOOM = 1.14;
-const SIDE = Math.SQRT1_2 * ZOOM;
-/** Jak bardzo podłoga jest spłaszczona w widoku z ukosa. */
-const TILT = 0.62;
+/** Przy tym spłaszczeniu podłogi wysokości są takie, jak zapisano w grze. */
+const PLAIN_TILT = 0.62;
 
 /** Zamienia miejsce na mapie na miejsce na ekranie i z powrotem, w obu widokach. */
 export class Projection {
   mode: ViewMode = 'top';
+  /** Z którego z czterech rogów patrzy kamera w widoku z ukosa. */
+  turn = 0;
+  /** Jak bardzo podłoga jest spłaszczona: mniejsza liczba to kamera niżej nad ziemią. */
+  tilt = PLAIN_TILT;
   cameraX = 0;
   cameraY = 0;
   /** Połowa ekranu i liczba pikseli na jednostkę. */
@@ -20,15 +23,33 @@ export class Projection {
     return this.mode === 'iso';
   }
 
+  /** Im niżej kamera, tym wyższe wydają się ściany. */
+  get rise(): number {
+    return Math.sqrt((1 - this.tilt ** 2) / (1 - PLAIN_TILT ** 2));
+  }
+
+  private get angle(): [cos: number, sin: number] {
+    const angle = Math.PI / 4 + (this.turn * Math.PI) / 2;
+    return [Math.cos(angle) * ZOOM, Math.sin(angle) * ZOOM];
+  }
+
   private get matrix(): [number, number, number, number] {
-    return this.iso ? [SIDE, SIDE * TILT, -SIDE, SIDE * TILT] : [1, 0, 0, 1];
+    if (!this.iso) return [1, 0, 0, 1];
+    const [cos, sin] = this.angle;
+    return [cos, sin * this.tilt, -sin, cos * this.tilt];
+  }
+
+  /** Co ma większą liczbę, stoi bliżej patrzącego. Dwa sąsiednie pola po skosie różnią się o tyle, ile ich boki razem. */
+  depth(x: number, y: number): number {
+    const [cos, sin] = this.angle;
+    return Math.sign(sin) * x + Math.sign(cos) * y;
   }
 
   /** Miejsce na ekranie w jednostkach gry, licząc od środka. `z` to wysokość nad podłogą. */
   point(x: number, y: number, z = 0): Point {
     const [a, b, c, d] = this.matrix;
     const [dx, dy] = [x - this.cameraX, y - this.cameraY];
-    return { x: a * dx + c * dy, y: b * dx + d * dy - (this.iso ? z : 0) };
+    return { x: a * dx + c * dy, y: b * dx + d * dy - (this.iso ? z * this.rise : 0) };
   }
 
   /** Odwrotność `point` dla podłogi. */
@@ -40,8 +61,9 @@ export class Projection {
   /** Przesunięcie na ekranie jako przesunięcie na mapie. */
   direction(x: number, y: number): Point {
     if (!this.iso) return { x, y };
-    const [u, v] = [x / SIDE, y / (SIDE * TILT)];
-    return { x: (u + v) / 2, y: (v - u) / 2 };
+    const [cos, sin] = this.angle;
+    const [u, v] = [x / ZOOM ** 2, y / (ZOOM ** 2 * this.tilt)];
+    return { x: cos * u + sin * v, y: cos * v - sin * u };
   }
 
   /** Rysowanie na podłodze, w jednostkach mapy. */

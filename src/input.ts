@@ -158,9 +158,13 @@ export interface View {
   toWorldDirection(x: number, y: number): { x: number; y: number };
 }
 
+export type CameraMove = 'view' | 'turn' | 'tilt' | 'closer' | 'farther';
+
 export interface Actions {
   light(): void;
   pause(): void;
+  medkit(): void;
+  camera(move: CameraMove, amount?: number): void;
 }
 
 export class Input {
@@ -225,8 +229,13 @@ export class Input {
       if (event.code === 'KeyR') this.reload();
       if (event.code === 'KeyG') this.wantsToss = true;
       if (event.code === 'KeyQ') this.nextKind();
+      if (event.code === 'KeyH') actions.medkit();
+      if (event.code === 'KeyV') actions.camera('view');
+      if (event.code === 'KeyE') actions.camera('turn');
+      if (event.code === 'KeyC') actions.camera('tilt');
       if (event.code === 'Escape' || event.code === 'KeyP') actions.pause();
     });
+    surface.addEventListener('wheel', (event) => actions.camera(event.deltaY < 0 ? 'closer' : 'farther', 0.05), { passive: true });
     addEventListener('keyup', (event) => this.keys.delete(event.code));
     addEventListener('blur', () => this.clear());
   }

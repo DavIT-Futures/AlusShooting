@@ -3,16 +3,17 @@ import '@fontsource/rubik/500.css';
 import '@fontsource/rubik/700.css';
 import './style.css';
 import { SystemBars } from '@capacitor/core';
-import { addHuman, createWorld, equip, GRENADES, handToBot, update, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
+import { addHuman, createWorld, equip, GRENADES, handToBot, MAX_HP, update, wear, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
 import { cellCenter } from './game/geometry.ts';
 import { MAPS } from './game/maps.ts';
+import { MEDKIT_WAIT } from './game/gear.ts';
 import { Hud } from './hud.ts';
-import { Input } from './input.ts';
+import { Input, type CameraMove } from './input.ts';
 import { t } from './language.ts';
 import { cash, Menu, verdict } from './menu.ts';
 import { applyRemote, Mirror, Recorder, type RemoteControls } from './net/mirror.ts';
 import { GuestRoom, HostRoom } from './net/room.ts';
-import { change, chosenGun, settings } from './settings.ts';
+import { change, chosenGear, chosenGun, FARTHEST, NEAREST, settings, TILT_ORDER } from './settings.ts';
 import { sound } from './sound.ts';
 import { confirmStarted, watchForUpdates } from './updates.ts';
 import { Minimap } from './view/minimap.ts';
@@ -51,10 +52,13 @@ let reloadRepeats = 0;
 /** Strzały z przycisku i rzuty, które drugi telefon zgłasza pierwszemu. */
 let pulls = 0;
 let tosses = 0;
+let heals = 0;
+/** Ile sekund do następnej własnej apteczki. */
+let medkitWait = 0;
 let lastToss: RemoteControls['toss'] = [0, 0, 0];
 
 const menu = new Menu(find('#menu'), { play, resume, quit, hostGame, joinGame, leave, planChanged: () => host?.sendRoom() });
-const input = new Input(find('#hud'), { light: toggleLight, pause: togglePause });
+const input = new Input(find('#hud'), { light: toggleLight, pause: togglePause, medkit: useMedkit, camera: moveCamera });
 
 /** W tle menu na losowej mapie grają same boty. */
 function demo(): World {
@@ -72,6 +76,7 @@ function begin(next: World): void {
   earned = 0;
   recorder = new Recorder(++gameNumber);
   reloadRepeats = 0;
+  medkitWait = 0;
   renderer.reset(focus);
   input.clear();
 }
@@ -221,6 +226,30 @@ function toggleLight(): void {
   sound.light();
 }
 
+function useMedkit(): void {
+  const { player } = world;
+  if (!player?.alive || paused || world.over || medkitWait > 0 || settings.medkits <= 0 || player.hp >= MAX_HP) return;
+  medkitWait = MEDKIT_WAIT;
+  change({ medkits: settings.medkits - 1 });
+  // Życie dodaje telefon, który założył grę, więc drugi tylko go o to prosi.
+  if (guest) heals++;
+  else player.controls.heal = true;
+}
+
+/** Zmienia widok w trakcie gry i zapamiętuje go na następne mecze. */
+function moveCamera(move: CameraMove, amount = 0.15): void {
+  if (!world.player || paused) return;
+  const { view, turn, tilt, zoom } = settings;
+  if (move === 'view') change({ view: view === 'iso' ? 'top' : 'iso' });
+  if (move === 'turn') change({ view: 'iso', turn: (turn + 1) % 4 });
+  if (move === 'tilt') change({ view: 'iso', tilt: TILT_ORDER[(TILT_ORDER.indexOf(tilt) + 1) % TILT_ORDER.length]! });
+  if (move === 'closer' || move === 'farther') {
+    change({ zoom: Math.max(FARTHEST, Math.min(NEAREST, Number((zoom + (move === 'closer' ? amount : -amount)).toFixed(2)))) });
+    renderer.zoom();
+  }
+  hud.camera();
+}
+
 function press(selector: string, action: () => void): void {
   // Przycisk działa od razu po dotknięciu i nie rusza gałek pod spodem.
   find(selector).addEventListener('pointerdown', (event) => {
@@ -232,6 +261,9 @@ press('.round.light', toggleLight);
 press('.round.reload', () => input.reload());
 press('.round.kind', () => input.nextKind());
 press('.round.pause', togglePause);
+press('.round.medkit', useMedkit);
+press('.round.camera', () => hud.toggleCamera());
+for (const move of ['view', 'turn', 'tilt', 'closer', 'farther'] as const) press(`.camera-panel .${move}`, () => moveCamera(move));
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) pause();
@@ -259,7 +291,7 @@ function playSound(event: WorldEvent, player: Fighter): void {
     }
     case 'hit':
       if (event.target === player) sound.hurt();
-      else if (event.by === player) event.head ? sound.head() : sound.hit();
+      else if (event.by === player) event.armor ? sound.armor() : event.head ? sound.head() : sound.hit();
       break;
     case 'out':
       if (event.target === player) sound.down();
@@ -310,7 +342,7 @@ function exchange(dt: number): void {
   sendIn = SEND_EVERY;
   if (guest && player) {
     const { moveX, moveY, aim, fire } = player.controls;
-    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, toss: lastToss, gun: chosenGun() };
+    const controls: RemoteControls = { x: moveX, y: moveY, aim, fire: fire && player.alive, reload: reloadRepeats-- > 0, light: player.light, pulls, tosses, heals, toss: lastToss, gun: chosenGun(), gear: chosenGear() };
     guest.sendControls(controls);
   }
   if (host && player && host.guests.length > 0) host.sendState(recorder.take(world));
@@ -331,7 +363,11 @@ function step(dt: number): void {
       }
     } else input.clear();
     renderer.toss = input.preview;
-    if (world.player && !guest) equip(world.player, chosenGun());
+    medkitWait = Math.max(0, medkitWait - dt);
+    if (world.player && !guest) {
+      equip(world.player, chosenGun());
+      wear(world.player, chosenGear());
+    }
     if (mirror) mirror.update(dt);
     else update(world, dt);
     const { player } = world;
@@ -342,13 +378,13 @@ function step(dt: number): void {
     }
     exchange(dt);
     for (const event of world.events) {
-      renderer.react(event, player);
+      renderer.react(event, player, world.map);
       if (!player) continue;
       hud.react(event, player);
       playSound(event, player);
     }
     world.events.length = 0;
-    if (player) hud.update(world, player, input.kind);
+    if (player) hud.update(world, player, input.kind, medkitWait);
     minimap.draw(world);
     if (mirror && mirror.silence > 2 && !world.over) hud.say(t({ pl: 'Czekam na drugi telefon…', en: 'Waiting for the other phone…' }), guest?.describe());
   }
@@ -379,11 +415,12 @@ function watchSpeed(now: number): void {
 }
 
 function frame(now: number): void {
+  // Najpierw zamawia następną klatkę, więc błąd w jednej nie zatrzyma całej gry.
+  requestAnimationFrame(frame);
   watchSpeed(now);
   // Po dłuższej przerwie gra nie nadrabia straconego czasu.
   step(Math.min(0.04, (now - last) / 1000));
   last = now;
-  requestAnimationFrame(frame);
 }
 
 document.documentElement.lang = settings.language;

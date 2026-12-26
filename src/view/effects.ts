@@ -1,6 +1,8 @@
 import type { Point } from '../game/maps.ts';
 import { randomFor } from './mapArt.ts';
 import type { Projection } from './projection.ts';
+import { tone } from './colors.ts';
+import type { Fallen } from './ruins.ts';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -10,8 +12,8 @@ const STAIN_SIZE = 128;
 /** Na tej wysokości jest lufa, laser i lecący pocisk. */
 export const GUN_HEIGHT = 22;
 
-/** `spark` i `fire` świecą, a `puff` i `shell` potrzebują światła jak wszystko inne. */
-type Kind = 'spark' | 'fire' | 'puff' | 'shell';
+/** `spark` i `fire` świecą, a `puff`, `shell` i `brick` potrzebują światła jak wszystko inne. */
+type Kind = 'spark' | 'fire' | 'puff' | 'shell' | 'brick';
 
 interface Particle extends Point {
   z: number;
@@ -165,10 +167,18 @@ export class Effects {
 
   /** Odłamki i kurz z rozwalonej ściany. */
   crumble(x: number, y: number, colors: [string, string]): void {
-    this.sprays(20, 0, Math.PI, 230, (vx, vy) =>
+    this.sprays(12, 0, Math.PI, 230, (vx, vy) =>
       this.add('puff', x + between(-22, 22), y + between(-22, 22), between(8, 40), { vx, vy, vz: between(60, 240), gravity: 620, color: colors[Math.random() < 0.5 ? 0 : 1], size: between(3.5, 5.8), drag: 1.4, life: between(0.7, 1.3) }),
     );
     this.sprays(6, 0, Math.PI, 70, (vx, vy) => this.add('puff', x, y, 14, { vx, vy, vz: 18, color: '#a9a39b', alpha: 0.55, size: between(20, 30), grow: 2, life: between(0.9, 1.7) }));
+  }
+
+  /** Cegła, która odpadła od ściany: spada, odbija się i jeszcze chwilę leży. */
+  brick({ x, y, z, color, away }: Fallen): void {
+    const way = away + between(-0.9, 0.9);
+    const pace = between(25, 95);
+    this.add('brick', x, y, z, { vx: Math.cos(way) * pace, vy: Math.sin(way) * pace, vz: between(-10, 70), gravity: 620, drag: 0.8, color, size: between(6, 11), life: between(1.6, 3.2) });
+    if (Math.random() < 0.3) this.add('puff', x, y, z, { vx: Math.cos(way) * 30, vy: Math.sin(way) * 30, vz: 8, color: '#b5aca0', alpha: 0.4, size: between(10, 16), grow: 2, life: between(0.6, 1.1) });
   }
 
   /** `flash` to siła broni: tłumik prawie nic nie zostawia. */
@@ -199,6 +209,11 @@ export class Effects {
       const far = between(6, 24);
       this.addStain({ x: x + Math.cos(back) * far + between(-14, 14), y: y + Math.sin(back) * far + between(-14, 14), sprite: chipSprite(outside, inside), size: between(20, 34), turn: Math.random() * 6, alpha: 1 });
     }
+  }
+
+  /** Kula odbita od hełmu albo kamizelki. */
+  spark(x: number, y: number, back: number): void {
+    this.sprays(7, back, 0.9, 260, (vx, vy) => this.add('spark', x, y, GUN_HEIGHT + 6, { vx, vy, vz: between(-10, 120), gravity: 320, color: '#cfe4ff', size: 2.6, life: between(0.12, 0.3) }));
   }
 
   hit(x: number, y: number, angle: number, color: string | null, head: boolean): void {
@@ -292,11 +307,11 @@ export class Effects {
   drawMatte(ctx: Ctx, view: Projection, darkness: (x: number, y: number) => number): void {
     view.upright(ctx);
     for (const one of this.particles) {
-      if ((one.kind !== 'puff' && one.kind !== 'shell') || !view.sees(one, 40)) continue;
+      if (one.kind === 'spark' || one.kind === 'fire' || !view.sees(one, 40)) continue;
       const part = one.age / one.life;
       const { x, y } = view.point(one.x, one.y, one.z);
       const size = one.size * (1 + (one.grow - 1) * part);
-      const fade = one.kind === 'shell' ? Math.min(1, (1 - part) * 4) : 1 - part;
+      const fade = one.kind === 'shell' || one.kind === 'brick' ? Math.min(1, (1 - part) * 4) : 1 - part;
       ctx.globalAlpha = one.alpha * fade * (1 - darkness(one.x, one.y) * 0.9);
       if (one.kind === 'shell') {
         ctx.save();
@@ -304,6 +319,15 @@ export class Effects {
         ctx.rotate(one.turn + Math.min(one.age, 0.7) * 14);
         ctx.fillStyle = one.color;
         ctx.fillRect(-size / 2, -1.2, size, 2.4);
+        ctx.restore();
+      } else if (one.kind === 'brick') {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(one.turn + Math.min(one.age, 0.6) * 9);
+        ctx.fillStyle = tone(one.color, -0.45);
+        ctx.fillRect(-size / 2, -size * 0.3 + 1.8, size, size * 0.6);
+        ctx.fillStyle = one.color;
+        ctx.fillRect(-size / 2, -size * 0.3, size, size * 0.6);
         ctx.restore();
       } else if (one.size > 5.9) {
         ctx.drawImage(softSprite(one.color), x - size, y - size, size * 2, size * 2);

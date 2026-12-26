@@ -15,6 +15,10 @@
     <div id="hud" hidden>
       <div class="status">
         <div class="health"><i></i><b></b></div>
+        <div class="armor">
+          <span class="helmet"><svg viewBox="0 0 24 24"><path d="M3 16a9 9 0 0 1 18 0v2h-6l-1-3H3z" /></svg><u><i></i></u></span>
+          <span class="vest"><svg viewBox="0 0 24 24"><path d="M7 3l2 3h6l2-3 3 2-1 6 1 10H4l1-10-1-6z" /></svg><u><i></i></u></span>
+        </div>
         <div class="ammo"></div>
         <canvas class="minimap"></canvas>
       </div>
@@ -37,6 +41,20 @@
       <button class="round reload" type="button">
         <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5" /></svg>
       </button>
+      <button class="round medkit" type="button">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+        <b></b>
+      </button>
+      <button class="round camera" type="button">
+        <svg viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z" /><circle cx="12" cy="13" r="3.5" /></svg>
+      </button>
+      <div class="camera-panel" hidden>
+        <button class="view" type="button"></button>
+        <button class="turn" type="button"></button>
+        <button class="tilt" type="button"></button>
+        <button class="farther" type="button"></button>
+        <button class="closer" type="button"></button>
+      </div>
       <button class="round pause" type="button">
         <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
       </button>

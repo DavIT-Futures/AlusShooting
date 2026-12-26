@@ -1,6 +1,7 @@
 import type { Difficulty, ModeId, RoundLength, TimeOfDay } from '../settings.ts';
 import { newBrain, think, type Brain } from './bot.ts';
 import { breakCell, canSee, cellAt, cellCenter, distanceToSegment, pushOut, raycast, rayCircle, wrapAngle } from './geometry.ts';
+import { ARMOR, HELMET, MEDKIT_HEAL as OWN_MEDKIT_HEAL, VEST } from './gear.ts';
 import { gunCode, gunOf, type Gun, type GunId } from './guns.ts';
 import { copyMap, mapById, TILE, type Block, type GameMap, type Point } from './maps.ts';
 
@@ -16,9 +17,9 @@ const BULLET_SPEED = 1500;
 /** Słabsi przeciwnicy zadają też mniejsze obrażenia, żeby gracz miał czas zareagować. */
 const BOT_POWER = { easy: 0.35, normal: 0.55, hard: 0.8 };
 const BOT_GUNS: Record<Difficulty, GunId[]> = {
-  easy: ['pistol', 'pistol', 'pistol', 'revolver', 'burst', 'smg'],
-  normal: ['pistol', 'pistol', 'revolver', 'burst', 'smg', 'shotgun', 'rifle'],
-  hard: ['revolver', 'magnum', 'smg', 'shotgun', 'auto', 'rifle', 'rifle', 'marksman', 'sniper', 'heavy'],
+  easy: ['pistol', 'pistol', 'beretta', 'colt', 'revolver', 'burst', 'uzi'],
+  normal: ['pistol', 'beretta', 'revolver', 'burst', 'uzi', 'smg', 'sawed', 'shotgun', 'famas', 'rifle'],
+  hard: ['revolver', 'magnum', 'mp7', 'p90', 'spas', 'benelli', 'auto', 'ar', 'rifle', 'grot', 'scar', 'kar', 'marksman', 'sniper', 'heavy', 'm249'],
 };
 /** Ile obrażeń wytrzyma ściana i skrzynia. Karabin potrzebuje na ścianę półtora magazynka. */
 const STRENGTH: Partial<Record<Block, number>> = { wall: 900, crate: 420 };
@@ -97,6 +98,8 @@ export interface Controls {
   pulls: number;
   toss: Toss | null;
   reload: boolean;
+  /** Użycie apteczki z ekwipunku. */
+  heal: boolean;
 }
 
 export interface Fighter extends Point {
@@ -132,12 +135,17 @@ export interface Fighter extends Point {
   /** Ile strzałów i rzutów zgłosił już drugi telefon. -1, dopóki nic nie przysłał. */
   remotePulls: number;
   remoteTosses: number;
+  remoteHeals: number;
   /** Czas od ostatniego strzału i od ostatniego trafienia. */
   sinceShot: number;
   sinceHurt: number;
   gun: Gun;
   /** Numer broni, którą weźmie po powrocie do gry. */
   nextGun: number;
+  /** Co nosi: suma `HELMET` i `VEST`. Obok, ile jeszcze wytrzymają. */
+  gear: number;
+  helmet: number;
+  vest: number;
   /** Jaką część siły broni ma ten zawodnik. */
   power: number;
   kills: number;
@@ -160,7 +168,7 @@ export type WorldEvent =
   | { type: 'reload'; by: Fighter }
   /** `power` to siła, z jaką kula uderzyła w pole `cell`. */
   | { type: 'wall'; x: number; y: number; dx: number; dy: number; cell: number; power: number }
-  | { type: 'hit'; target: Fighter; by: Fighter; x: number; y: number; head: number }
+  | { type: 'hit'; target: Fighter; by: Fighter; x: number; y: number; head: number; armor: number }
   | { type: 'out'; target: Fighter; by: Fighter; head: number }
   | { type: 'toss'; by: Fighter }
   /** `kind` to numer z `GRENADES`. */
@@ -281,6 +289,18 @@ export function equip(fighter: Fighter, code: number): void {
   fighter.ammo = fighter.gun.magazine;
 }
 
+/** Zakłada hełm i kamizelkę. W środku walki trzeba na nie poczekać do powrotu do gry. */
+export function wear(fighter: Fighter, gear: number): void {
+  if (fighter.gear === gear) return;
+  fighter.gear = gear;
+  if (fighter.sinceShot >= 99) mendArmor(fighter);
+}
+
+function mendArmor(fighter: Fighter): void {
+  fighter.helmet = fighter.gear & HELMET ? ARMOR.helmet.points : 0;
+  fighter.vest = fighter.gear & VEST ? ARMOR.vest.points : 0;
+}
+
 function randomGun(world: World): Gun {
   const choice = BOT_GUNS[world.config.difficulty];
   return gunOf(gunCode(choice[Math.floor(Math.random() * choice.length)]!));
@@ -291,7 +311,7 @@ export function createFighter(world: World, identity: Identity): Fighter {
   return {
     ...identity,
     brain: identity.human ? null : newBrain(),
-    controls: { moveX: 0, moveY: 0, aim: 0, fire: false, pulls: 0, toss: null, reload: false },
+    controls: { moveX: 0, moveY: 0, aim: 0, fire: false, pulls: 0, toss: null, reload: false, heal: false },
     x: 0,
     y: 0,
     aim: 0,
@@ -311,10 +331,14 @@ export function createFighter(world: World, identity: Identity): Fighter {
     grenades: GRENADES.map(() => GRENADES_PER_LIFE),
     remotePulls: -1,
     remoteTosses: -1,
+    remoteHeals: -1,
     sinceShot: 99,
     sinceHurt: 99,
     gun,
     nextGun: gun.code,
+    gear: 0,
+    helmet: 0,
+    vest: 0,
     power: identity.human ? 1 : BOT_POWER[world.config.difficulty],
     kills: 0,
     deaths: 0,
@@ -351,7 +375,8 @@ function spawn(world: World, fighter: Fighter): void {
   fighter.gun = fighter.human ? gunOf(fighter.nextGun) : randomGun(world);
   Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: fighter.gun.magazine, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99, heat: 0, blind: 0 });
   fighter.grenades = GRENADES.map(() => GRENADES_PER_LIFE);
-  Object.assign(fighter.controls, { fire: false, pulls: 0, toss: null });
+  mendArmor(fighter);
+  Object.assign(fighter.controls, { fire: false, pulls: 0, toss: null, heal: false });
   fighter.shield = fighter.human || config.mode !== 'survival' ? SHIELD_TIME : 0;
   fighter.controls.aim = aim;
   if (fighter.brain) fighter.brain = newBrain();
@@ -418,6 +443,7 @@ export function update(world: World, dt: number): void {
     moveFighter(fighter, dt);
     useGun(world, fighter, dt);
     throwGrenade(world, fighter);
+    useMedkit(world, fighter);
   }
   separate(world);
   moveBullets(world, dt);
@@ -499,6 +525,13 @@ export function fireBullets(world: World, owner: Fighter, x: number, y: number, 
     const angle = pellets === 1 ? aim : aim + ((i + Math.random()) / pellets - 0.5) * 2 * spread;
     world.bullets.push({ x, y, dx: Math.cos(angle), dy: Math.sin(angle), owner, left: range });
   }
+}
+
+function useMedkit(world: World, fighter: Fighter): void {
+  if (!fighter.controls.heal) return;
+  fighter.controls.heal = false;
+  fighter.hp = Math.min(MAX_HP, fighter.hp + OWN_MEDKIT_HEAL);
+  world.events.push({ type: 'heal', who: fighter });
 }
 
 function throwGrenade(world: World, fighter: Fighter): void {
@@ -688,10 +721,13 @@ function hit(world: World, bullet: Bullet, target: Fighter): void {
 
 function hurt(world: World, target: Fighter, by: Fighter, damage: number, isHead: boolean, x: number, y: number): void {
   const head = isHead ? 1 : 0;
-  world.events.push({ type: 'hit', target, by, x, y, head });
+  const part = isHead ? 'helmet' : 'vest';
+  const stopped = target.shield > 0 ? 0 : Math.min(target[part], damage * ARMOR[part].share);
+  world.events.push({ type: 'hit', target, by, x, y, head, armor: stopped > 0 ? 1 : 0 });
   // Dwa pociski mogą trafić w tej samej chwili, a liczy się tylko pierwszy, który wystarczył.
   if (target.shield > 0 || !target.alive) return;
-  target.hp -= damage;
+  target[part] -= stopped;
+  target.hp -= damage - stopped;
   target.sinceHurt = 0;
   if (target.brain && by !== target) {
     target.brain.alertX = by.x;

@@ -51,7 +51,7 @@ h1, h2, .button, .score b, .notice { font-family: 'Russo One', Rubik, sans-serif
 .score b { display: block; font-size: 1.35rem; }
 .score small { color: var(--soft); font-size: 0.85rem; }
 
-.feed { right: calc(var(--right) + 4rem); top: var(--top); margin: 0; padding: 0; list-style: none; text-align: right; font-size: 0.85rem; }
+.feed { right: calc(var(--right) + 7.4rem); top: var(--top); margin: 0; padding: 0; list-style: none; text-align: right; font-size: 0.85rem; }
 .feed li { width: fit-content; margin: 0 0 0.25rem auto; padding: 0.1rem 0.55rem; border-radius: 0.4rem; background: rgba(8, 10, 24, 0.55); }
 .feed .mine { background: rgba(8, 10, 24, 0.9); }
 
@@ -75,6 +75,26 @@ h1, h2, .button, .score b, .notice { font-family: 'Russo One', Rubik, sans-serif
 .round.light.on { border-color: var(--beam); background: var(--beam); color: var(--ink); }
 .round.reload { right: calc(var(--right) + 1rem + var(--stick) + 0.9rem); bottom: calc(var(--bottom) + 0.6rem); }
 .round.pause { right: var(--right); top: var(--top); width: 2.9rem; height: 2.9rem; }
+
+.round.camera { right: calc(var(--right) + 3.6rem); top: var(--top); width: 2.9rem; height: 2.9rem; }
+.camera-open .round.camera { border-color: var(--beam); background: var(--beam); color: var(--ink); }
+.camera-panel { right: var(--right); top: calc(var(--top) + 3.5rem); display: flex; gap: 0.4rem; }
+.camera-panel button { min-height: 3rem; padding: 0 0.8rem; border: 2px solid rgba(238, 241, 251, 0.45); border-radius: 0.8rem; background: rgba(10, 13, 28, 0.85); color: var(--text); font: 700 0.88rem Rubik, sans-serif; white-space: nowrap; pointer-events: auto; touch-action: none; cursor: pointer; }
+.camera-panel button:active { background: var(--beam); color: var(--ink); }
+.camera-panel .empty { opacity: 0.45; }
+.camera-open .feed { top: calc(var(--top) + 7rem); right: var(--right); }
+
+/* Apteczka z ekwipunku obok lewej gałki */
+.round.medkit { left: calc(var(--left) + 1rem + var(--stick) + 0.9rem); bottom: calc(var(--bottom) + 0.6rem); border-color: #58e08f; color: #8ff0b5; }
+.round.medkit svg { stroke-width: 4; }
+.round.medkit b { position: absolute; right: -0.4rem; top: -0.4rem; min-width: 1.4rem; padding: 0 0.3rem; border-radius: 0.7rem; background: #58e08f; color: var(--ink); font: 700 0.95rem/1.4rem Rubik, sans-serif; }
+.round.medkit.empty { opacity: 0.5; }
+.round.medkit.needed { background: #1f7a48; color: #fff; }
+.armor { display: flex; gap: 0.5rem; margin-top: 0.3rem; }
+.armor span { display: flex; flex: 1; align-items: center; gap: 0.25rem; }
+.armor svg { width: 1rem; height: 1rem; flex-shrink: 0; fill: #a9cdf5; filter: drop-shadow(0 1px 2px #000); }
+.armor u { flex: 1; height: 0.45rem; border-radius: 0.2rem; background: rgba(8, 10, 24, 0.7); overflow: hidden; }
+.armor i { display: block; height: 100%; background: #6fb1f2; transform-origin: left; transition: scale 0.15s; }
 
 #hud.weak { box-shadow: inset 0 0 5rem rgba(255, 30, 44, 0.5); }
 
@@ -163,6 +183,15 @@ tr.mine { background: #232c56; font-weight: 700; }
 .money-row strong { color: var(--beam); font-size: 1.15rem; }
 .money-row .button { min-height: 2.6rem; flex-shrink: 0; }
 .guns { display: flex; gap: 0.5rem; max-width: 64rem; margin: 0 auto 0.7rem; overflow-x: auto; scrollbar-width: none; }
+.tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs button { padding-inline: 0.5rem; font-size: 0.95rem; }
+.tabs [aria-selected='true'] { background: var(--beam); color: var(--ink); font-weight: 700; }
+.gear { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.8rem; max-width: 64rem; margin: 0 auto; }
+.gear-card { display: grid; grid-template-rows: auto auto 1fr auto; gap: 0.5rem; padding: 0.9rem; border-radius: 1rem; background: #1a2142; }
+.gear-card svg { width: 100%; height: 6.5rem; }
+.gear-card h2 { font-size: 1.3rem; }
+.gear-card .about { margin: 0; font-size: 0.92rem; line-height: 1.3; }
+.gear-card .button { min-height: 2.8rem; padding-inline: 0.5rem; }
 .gun { display: grid; flex: 1 0 6.4rem; align-content: start; padding: 0.3rem 0.3rem 0.4rem; border: 3px solid var(--line); border-radius: 0.8rem; background: var(--panel); color: var(--text); font: 500 0.82rem/1.15 Rubik, sans-serif; text-align: center; cursor: pointer; }
 .gun svg { width: 100%; height: 2.6rem; }
 .gun b { display: grid; min-height: 2.3em; place-items: center; }
@@ -206,13 +235,15 @@ input { flex: 1; min-width: 0; max-width: 16rem; min-height: 2.8rem; padding: 0.
 /* Małe telefony: wszystko trochę mniejsze, żeby menu mieściło się bez przewijania. */
 @media (orientation: landscape) and (max-width: 780px) {
   html, body { font-size: 12.5px; }
+  .tabs { gap: 0; }
+  .tabs button { padding-inline: 0.3rem; font-size: 0.9rem; }
 }
 
 /* Telefon trzymany pionowo, tylko w przeglądarce */
 @media (orientation: portrait) {
   #menu.title { flex-direction: column; justify-content: center; text-align: center; }
   .side { width: min(18rem, 80vw); }
-  .choices, .halves, .gun-detail { grid-template-columns: 1fr; }
+  .choices, .halves, .gun-detail, .gear { grid-template-columns: 1fr; }
   .room { flex-wrap: wrap; }
   .feed { top: calc(var(--top) + 4rem); right: var(--right); }
   .status { width: 7rem; }

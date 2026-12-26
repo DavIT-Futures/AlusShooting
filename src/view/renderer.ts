@@ -18,11 +18,12 @@ import {
 } from '../game/world.ts';
 import { t } from '../language.ts';
 import { settings } from '../settings.ts';
-import { damageLevel, drawSolid, solidsOf, type Hole, type Solid } from './blocks.ts';
+import { damageLevel, drawSolid, solidsOf, type Solid } from './blocks.ts';
 import { Effects, GUN_HEIGHT, softSprite } from './effects.ts';
 import { drawFighter, drawTallFighter, LOOKS } from './figures.ts';
 import { Shade, type Light } from './lights.ts';
 import { drawMap, repaintMap } from './mapArt.ts';
+import { Ruins, SIDES, type Hole } from './ruins.ts';
 import { chipColors, crackSprite, holeSprite } from './textures.ts';
 import { Projection } from './projection.ts';
 
@@ -35,6 +36,8 @@ const DARKNESS_SCALE = 0.5;
 /** Kamera wychodzi trochę poza mapę, żeby napisy u góry nie zasłaniały postaci przy ścianie. */
 const EDGE = 90;
 const MOST_PIXELS = 1920;
+/** Spłaszczenie podłogi, gdy kamera jest nisko, zwyczajnie i wysoko. */
+const TILTS = { low: 0.46, middle: 0.62, high: 0.8 };
 
 const BLOOD = '#a3141f';
 /** Tyle sekund świeci wybuch. */
@@ -51,14 +54,17 @@ export class Renderer {
   private readonly darkness = document.createElement('canvas');
   private readonly dark: Ctx;
   private map: GameMap | null = null;
+  /** Zmienił się rozmiar obrazu, więc mapę trzeba narysować od nowa. */
+  private outdated = true;
   private art: HTMLCanvasElement | null = null;
   private lamps: Lamp[] = [];
   private roofs = new Path2D();
   private drawnBroken = 0;
-  /** Ślady po kulach na bokach ścian: numer pola * 2, a dla boku od strony +x jeszcze + 1. */
+  /** Ślady po kulach na bokach ścian: numer pola * 4 i numer boku. */
   private readonly holes = new Map<number, Hole[]>();
   /** Te same ślady na planie, dla widoku prosto z góry. */
   private marks: (Point & { cell: number; variant: number })[] = [];
+  private readonly ruins = new Ruins();
   private solids: Solid[] = [];
   private shade: Shade | null = null;
   private lights: Light[] = [];
@@ -87,12 +93,17 @@ export class Renderer {
     const ratio = this.quality * Math.min(devicePixelRatio || 1, MOST_PIXELS / Math.max(clientWidth, clientHeight));
     this.canvas.width = Math.round(clientWidth * ratio);
     this.canvas.height = Math.round(clientHeight * ratio);
-    this.scale = Math.sqrt((this.canvas.width * this.canvas.height) / VIEW_AREA);
-    this.viewWidth = this.canvas.width / this.scale;
-    this.viewHeight = this.canvas.height / this.scale;
+    this.zoom();
     this.darkness.width = Math.ceil(this.canvas.width * DARKNESS_SCALE);
     this.darkness.height = Math.ceil(this.canvas.height * DARKNESS_SCALE);
-    this.map = null;
+    this.outdated = true;
+  }
+
+  /** Przelicza widok po zmianie ekranu albo przybliżenia. */
+  zoom(): void {
+    this.scale = Math.sqrt((this.canvas.width * this.canvas.height) / VIEW_AREA) * settings.zoom;
+    this.viewWidth = this.canvas.width / this.scale;
+    this.viewHeight = this.canvas.height / this.scale;
   }
 
   /** Na słabszym telefonie rysuje mniej pikseli, żeby gra nie zwalniała. */
@@ -103,18 +114,21 @@ export class Renderer {
   }
 
   private prepare(map: GameMap): void {
-    if (this.map === map && this.view.mode === settings.view) {
+    this.view.turn = settings.turn;
+    this.view.tilt = TILTS[settings.tilt];
+    if (!this.outdated && this.map === map && this.view.mode === settings.view) {
       if (map.broken.size === this.drawnBroken) return;
       repaintMap(this.art!, map, this.view.iso, [...map.broken.keys()].slice(this.drawnBroken));
       this.build(map);
       return;
     }
     this.map = map;
+    this.outdated = false;
     this.view.mode = settings.view;
     const { iso } = this.view;
     // Zwalnia pamięć po poprzedniej mapie, bo telefon może mieć jej mało.
     if (this.art) this.art.width = this.art.height = 0;
-    this.art = drawMap(map, Math.min(this.scale, 1.5), iso);
+    this.art = drawMap(map, Math.min(this.scale / settings.zoom, 1.5), iso);
     this.build(map);
     this.roofs = new Path2D();
     map.indoor.forEach((indoor, cell) => {
@@ -137,6 +151,7 @@ export class Renderer {
     this.effects.clear();
     this.holes.clear();
     this.marks = [];
+    this.ruins.clear();
     this.toss = null;
     this.shake = 0;
   }
@@ -159,6 +174,7 @@ export class Renderer {
     this.prepare(world.map);
     this.moveCamera(world, focus, dt);
     this.visible = new Set(world.fighters.filter((fighter) => fighter.alive && (!viewer || fighter === viewer || this.shows(world, viewer, fighter))));
+    for (const brick of this.ruins.wear(world.map)) this.effects.brick(brick);
     if (!frozen) {
       this.smokeBarrels(dt);
       this.effects.update(dt);
@@ -259,6 +275,10 @@ export class Renderer {
     const { ctx, view } = this;
     view.floor(ctx);
     for (const cell of map.cracks.keys()) {
+      if (map.block[cell] === 'wall') {
+        this.ruins.drawFlat(ctx, map, cell);
+        continue;
+      }
       const level = damageLevel(map, cell);
       const { x, y } = cellCenter(map, cell);
       if (level < 2 || !view.sees({ x, y }, TILE)) continue;
@@ -271,9 +291,19 @@ export class Renderer {
     }
   }
 
+  /** Wybuch kruszy ściany od swojej strony. */
+  private scorch(map: GameMap, { x, y }: Point): void {
+    for (let row = -2; row <= 2; row++) {
+      for (let column = -2; column <= 2; column++) {
+        const [cellX, cellY] = [Math.floor(x / TILE) + column, Math.floor(y / TILE) + row];
+        const cell = cellY * map.columns + cellX;
+        if (cellX >= 0 && cellX < map.columns && map.cracks.has(cell)) this.ruins.strike(map, cell, x, y);
+      }
+    }
+  }
+
   /** Zapamiętuje dziurę tam, gdzie kula weszła w ścianę. */
-  private addHole(cell: number, x: number, y: number, dx: number, dy: number): void {
-    const map = this.map!;
+  private addHole(map: GameMap, cell: number, x: number, y: number, dx: number, dy: number): void {
     const block = map.block[cell];
     if (block !== 'wall' && block !== 'crate') return;
     const variant = Math.floor(Math.random() * 5);
@@ -281,12 +311,12 @@ export class Renderer {
     if (this.marks.length > 160) this.marks.shift();
     const inX = x - (cell % map.columns) * TILE;
     const inY = y - Math.floor(cell / map.columns) * TILE;
-    const right = Math.min(inX, TILE - inX) < Math.min(inY, TILE - inY);
-    const key = cell * 2 + (right ? 1 : 0);
-    // Bok odwrócony od patrzącego i tak jest niewidoczny.
-    if (right ? dx > 0 : dy > 0) return;
+    // Kula wchodzi przez bok, który jest najbliżej, licząc tylko te, na które leci.
+    const gaps = SIDES.map(([sx, sy]) => (sx * dx + sy * dy > 0 ? Infinity : sx ? (sx > 0 ? TILE - inX : inX) : sy > 0 ? TILE - inY : inY));
+    const side = gaps.indexOf(Math.min(...gaps));
+    const key = cell * 4 + side;
     const list = this.holes.get(key) ?? [];
-    list.push({ u: right ? TILE - inY : inX, v: 26 + (Math.random() - 0.5) * 20, variant });
+    list.push({ u: [inX, TILE - inY, TILE - inX, inY][side]!, v: 26 + (Math.random() - 0.5) * 20, variant });
     if (list.length > 14) list.shift();
     this.holes.set(key, list);
   }
@@ -297,25 +327,25 @@ export class Renderer {
     const shade = this.shade!;
     const items: { depth: number; draw(): void }[] = [];
     // Tego, co zasłania moją postać albo kogoś, kogo widzę, nie rysuje się w pełni.
-    const people = viewer ? [...this.visible].map((fighter) => ({ depth: fighter.x + fighter.y, at: view.point(fighter.x, fighter.y, 18) })) : [];
+    const people = viewer ? [...this.visible].map((fighter) => ({ depth: view.depth(fighter.x, fighter.y), at: view.point(fighter.x, fighter.y, 18) })) : [];
     for (const solid of this.solids) {
       const middle = { x: solid.x + TILE / 2, y: solid.y + TILE / 2 };
       if (!view.sees(middle, 110)) continue;
-      const depth = middle.x + middle.y;
+      const depth = view.depth(middle.x, middle.y);
       items.push({
         depth,
         draw: () => {
           const spot = view.point(middle.x, middle.y);
-          const hides = people.some((one) => one.depth < depth && Math.abs(one.at.x - spot.x) < 58 && one.at.y > spot.y - solid.height - 34 && one.at.y < spot.y + 34);
+          const hides = people.some((one) => one.depth < depth && Math.abs(one.at.x - spot.x) < 58 && one.at.y > spot.y - solid.height * view.rise - 34 && one.at.y < spot.y + 34);
           ctx.globalAlpha = hides ? 0.38 : 1;
-          drawSolid(ctx, view, shade, world.map, solid, this.holes, hides);
+          drawSolid(ctx, view, shade, world.map, solid, this.holes, this.ruins, hides);
           ctx.globalAlpha = 1;
         },
       });
     }
     for (const fighter of this.visible) {
       if (!view.sees(fighter, 80)) continue;
-      items.push({ depth: fighter.x + fighter.y, draw: () => drawTallFighter(ctx, view, fighter, Math.min(0.8, shade.at(fighter.x, fighter.y)), world.clock) });
+      items.push({ depth: view.depth(fighter.x, fighter.y), draw: () => drawTallFighter(ctx, view, fighter, Math.min(0.8, shade.at(fighter.x, fighter.y)), world.clock) });
     }
     items.sort((a, b) => a.depth - b.depth);
     this.drawMedkits(world);
@@ -432,7 +462,7 @@ export class Renderer {
     ctx.lineCap = 'round';
     for (const bullet of world.bullets) {
       const { gun } = bullet.owner;
-      const tail = Math.min(gun.id === 'sniper' ? 420 : gun.pellets > 1 ? 45 : 90, gun.range - bullet.left);
+      const tail = Math.min(gun.type === 'sniper' ? 420 : gun.pellets > 1 ? 45 : 90, gun.range - bullet.left);
       const from = view.point(bullet.x - bullet.dx * tail, bullet.y - bullet.dy * tail, GUN_HEIGHT);
       const to = view.point(bullet.x, bullet.y, GUN_HEIGHT);
       const fade = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
@@ -551,7 +581,7 @@ export class Renderer {
   }
 
   /** Iskry, dym i plamy po tym, co się stało w świecie. */
-  react(event: WorldEvent, viewer: Fighter | null): void {
+  react(event: WorldEvent, viewer: Fighter | null, map: GameMap): void {
     const { effects } = this;
     switch (event.type) {
       case 'shot':
@@ -559,13 +589,15 @@ export class Renderer {
         if (event.by === viewer) this.shake = Math.max(this.shake, 3.5 * event.by.gun.flash);
         break;
       case 'wall':
-        effects.wall(event.x, event.y, Math.atan2(-event.dy, -event.dx), event.power, chipColors(this.map!, this.map!.block[event.cell] ?? 'wall'));
-        this.addHole(event.cell, event.x, event.y, event.dx, event.dy);
+        effects.wall(event.x, event.y, Math.atan2(-event.dy, -event.dx), event.power, chipColors(map, map.block[event.cell] ?? 'wall'));
+        this.addHole(map, event.cell, event.x, event.y, event.dx, event.dy);
+        this.ruins.strike(map, event.cell, event.x, event.y);
         break;
       case 'hit': {
         const { target, by, x, y } = event;
         const angle = Math.atan2(target.y - by.y, target.x - by.x);
-        effects.hit(x, y, angle, target.shield > 0 ? null : this.stainColor(target), event.head === 1);
+        effects.hit(x, y, angle, target.shield > 0 || event.armor ? null : this.stainColor(target), event.head === 1);
+        if (event.armor) effects.spark(x, y, angle + Math.PI);
         if (target === viewer) this.shake = Math.max(this.shake, 9);
         if (event.head && by === viewer && target.shield <= 0) effects.label(target.x, target.y, t({ pl: 'W głowę!', en: 'Headshot!' }), '#ffd98a');
         break;
@@ -577,15 +609,16 @@ export class Renderer {
       }
       case 'blast': {
         effects.blast(event.kind, event.x, event.y);
+        if (event.kind === 0) this.scorch(map, event);
         const distance = Math.hypot(event.x - this.view.cameraX, event.y - this.view.cameraY);
         if (event.kind !== 1) this.shake = Math.max(this.shake, (event.kind === 0 ? 34 : 14) * Math.max(0, 1 - distance / 900));
         break;
       }
       case 'crumble': {
-        const { x, y } = cellCenter(this.map!, event.cell);
-        effects.crumble(x, y, chipColors(this.map!, event.block));
-        this.holes.delete(event.cell * 2);
-        this.holes.delete(event.cell * 2 + 1);
+        const { x, y } = cellCenter(map, event.cell);
+        effects.crumble(x, y, chipColors(map, event.block));
+        for (const brick of this.ruins.collapse(map, event.cell)) effects.brick(brick);
+        for (let side = 0; side < 4; side++) this.holes.delete(event.cell * 4 + side);
         break;
       }
       case 'heal':
