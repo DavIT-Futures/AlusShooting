@@ -19,8 +19,10 @@ const HIT_LAYER = 2.6;
 const HALF = 56;
 const ABOVE = 108;
 const BELOW = 54;
-/** Najwięcej gotowych obrazków trzymanych naraz. */
+/** Tyle gotowych obrazków może czekać poza ekranem. Te z ostatniej klatki zostają zawsze. */
 const MOST_PICTURES = 40;
+/** Sama nowa dziura po kuli może poczekać tyle ms na przerysowanie ściany. */
+const HOLE_WAIT = 90;
 /** Maski cienia mogą być mniej dokładne. */
 const MASK = 0.5;
 
@@ -44,7 +46,9 @@ interface Picture {
   key: string;
   image: HTMLCanvasElement;
   masks: [HTMLCanvasElement, HTMLCanvasElement, HTMLCanvasElement];
+  /** Numer klatki, w której ostatnio był na ekranie, i czas narysowania. */
   used: number;
+  painted: number;
 }
 
 interface Ruin {
@@ -53,6 +57,8 @@ interface Ruin {
   /** Ostatnie trafienie, w klockach od rogu pola. */
   hit: [number, number, number];
   picture: Picture | null;
+  /** Doszła dziura po kuli, której jeszcze nie ma na obrazku. */
+  hasNewHole: boolean;
 }
 
 const at = (column: number, row: number, layer: number) => layer * SIDE * SIDE + row * SIDE + column;
@@ -70,9 +76,10 @@ export function edgeOf(side: number, x: number, y: number, size: number): [numbe
 /** Ściany, które kruszą się klocek po klocku. Tylko do oglądania: o tym, kiedy ściana znika, decyduje świat gry. */
 export class Ruins {
   private ruins = new Map<number, Ruin>();
-  private clock = 0;
+  private frame = 0;
 
   clear(): void {
+    for (const ruin of this.ruins.values()) release(ruin);
     this.ruins.clear();
   }
 
@@ -85,7 +92,7 @@ export class Ruins {
     if (map.block[cell] !== 'wall') return;
     const inside = (value: number) => Math.max(0, Math.min(SIDE, value / LONG));
     const ruin = this.ruinOf(cell);
-    if (ruin.picture) ruin.picture.key = '';
+    ruin.hasNewHole = true;
     ruin.hit = [inside(x - (cell % map.columns) * TILE), inside(y - Math.floor(cell / map.columns) * TILE), HIT_LAYER + (Math.random() - 0.5) * 2.4];
   }
 
@@ -93,22 +100,23 @@ export class Ruins {
     let ruin = this.ruins.get(cell);
     if (!ruin) {
       const random = randomFor(cell + 7);
-      ruin = { bricks: new Uint8Array(SIDE * SIDE * LAYERS).fill(1), left: SIDE * SIDE * LAYERS, hit: [random() * SIDE, random() * SIDE, HIT_LAYER], picture: null };
+      ruin = { bricks: new Uint8Array(SIDE * SIDE * LAYERS).fill(1), left: SIDE * SIDE * LAYERS, hit: [random() * SIDE, random() * SIDE, HIT_LAYER], picture: null, hasNewHole: false };
       this.ruins.set(cell, ruin);
     }
     return ruin;
   }
 
-  /** Dopasowuje ściany do ich uszkodzeń i zwraca klocki, które przez to odpadły. */
+  /** Raz na klatkę dopasowuje ściany do ich uszkodzeń i zwraca klocki, które przez to odpadły. */
   wear(map: GameMap): Fallen[] {
+    this.frame++;
+    this.forget();
     const fallen: Fallen[] = [];
     for (const [cell, damage] of map.cracks) {
       if (map.block[cell] !== 'wall') continue;
       const ruin = this.ruinOf(cell);
-      const wanted = Math.round(ruin.bricks.length * (1 - (1 - LAST) * damage));
+      const wanted = Math.round(ruin.bricks.length * (1 - (1 - LAST) * damage * (isBorder(map, cell) ? 0.4 : 1)));
       if (ruin.left <= wanted) continue;
       while (ruin.left > wanted) this.takeBrick(map, cell, ruin, fallen);
-      if (ruin.picture) ruin.picture.key = '';
     }
     return fallen;
   }
@@ -120,6 +128,7 @@ export class Ruins {
     if (ruin) {
       for (let index = 0; index < ruin.bricks.length; index++) if (ruin.bricks[index]) this.drop(map, cell, ruin, index, fallen);
     }
+    if (ruin) release(ruin);
     this.ruins.delete(cell);
     return fallen;
   }
@@ -169,12 +178,13 @@ export class Ruins {
   draw(ctx: Ctx, view: Projection, map: GameMap, cell: number, variant: number, extras: WallExtra[], holes: Map<number, Hole[]>, darkness: [number, number, number]): void {
     const ruin = this.ruins.get(cell)!;
     const key = `${ruin.left} ${view.turn} ${view.tilt} ${view.scale}`;
-    if (ruin.picture?.key !== key) {
-      ruin.picture = paint(map, cell, ruin, view, variant, extras, holes, key, ruin.picture);
-      this.forget();
+    let { picture } = ruin;
+    if (picture?.key !== key || (ruin.hasNewHole && performance.now() - picture.painted > HOLE_WAIT)) {
+      picture = ruin.picture = paint(map, cell, ruin, view, variant, extras, holes, key, picture);
+      ruin.hasNewHole = false;
     }
-    const { image, masks } = ruin.picture;
-    ruin.picture.used = ++this.clock;
+    picture.used = this.frame;
+    const { image, masks } = picture;
     const middle = view.point(((cell % map.columns) + 0.5) * TILE, (Math.floor(cell / map.columns) + 0.5) * TILE);
     view.upright(ctx);
     const area = [middle.x - HALF, middle.y - ABOVE, HALF * 2, ABOVE + BELOW] as const;
@@ -187,10 +197,12 @@ export class Ruins {
     ctx.globalAlpha = alpha;
   }
 
+  /** Zwalnia pamięć po obrazkach, których dawno nie było na ekranie. */
   private forget(): void {
-    const drawn = [...this.ruins.values()].filter((ruin) => ruin.picture);
-    if (drawn.length <= MOST_PICTURES) return;
-    drawn.sort((a, b) => a.picture!.used - b.picture!.used)[0]!.picture = null;
+    const away = [...this.ruins.values()].filter((ruin) => ruin.picture && ruin.picture.used < this.frame - 1);
+    if (away.length <= MOST_PICTURES) return;
+    away.sort((a, b) => a.picture!.used - b.picture!.used);
+    for (const ruin of away.slice(0, away.length - MOST_PICTURES)) release(ruin);
   }
 
   /** Widok prosto z góry: w miejscu wykruszonych klocków widać gruz. */
@@ -213,6 +225,19 @@ export class Ruins {
       }
     }
   }
+}
+
+/** Muru dookoła mapy nie da się rozwalić, więc widać na nim tylko mniejsze wyrwy. */
+function isBorder(map: GameMap, cell: number): boolean {
+  const column = cell % map.columns;
+  return column === 0 || column === map.columns - 1 || cell < map.columns || cell >= map.columns * (map.rows - 1);
+}
+
+/** Puste płótno od razu oddaje pamięć, a telefon ma jej mało. */
+function release(ruin: Ruin): void {
+  if (!ruin.picture) return;
+  for (const one of [ruin.picture.image, ...ruin.picture.masks]) one.width = one.height = 0;
+  ruin.picture = null;
 }
 
 function place(index: number): [number, number, number] {
@@ -239,10 +264,19 @@ function brickColor(map: GameMap, cell: number, index: number): string {
 
 function canvas(old: HTMLCanvasElement | undefined, scale: number): [HTMLCanvasElement, Ctx] {
   const result = old ?? document.createElement('canvas');
-  result.width = Math.ceil(HALF * 2 * scale);
-  result.height = Math.ceil((ABOVE + BELOW) * scale);
-  return [result, result.getContext('2d')!];
+  const ctx = result.getContext('2d')!;
+  const [width, height] = [Math.ceil(HALF * 2 * scale), Math.ceil((ABOVE + BELOW) * scale)];
+  if (result.width === width && result.height === height) {
+    // Czyszczenie jest dużo tańsze niż nowe płótno.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, width, height);
+  } else [result.width, result.height] = [width, height];
+  return [result, ctx];
 }
+
+/** Dwa boki malowanej ściany. Używane w kółko, żeby nie robić nowych płócien przy każdej kuli. */
+const scratch: HTMLCanvasElement[] = [];
 
 function paint(map: GameMap, cell: number, ruin: Ruin, main: Projection, variant: number, extras: WallExtra[], holes: Map<number, Hole[]>, key: string, old: Picture | null): Picture {
   const [image, ctx] = canvas(old?.image, main.scale);
@@ -277,12 +311,12 @@ function paint(map: GameMap, cell: number, ruin: Ruin, main: Projection, variant
   // Oba widoczne boki ściany ze wszystkimi dziurami po kulach. Każdy klocek dostaje swój kawałek.
   const seen = [view.turn, (view.turn + 1) % 4];
   const worn = Math.min(3, 1 + Math.floor((1 - ruin.left / ruin.bricks.length) * 5));
-  const faces = seen.map((side) => {
+  const faces = seen.map((side, i) => {
     const source = wallFace(map, (variant + side) % 4, extras[side]!, worn);
-    const face = document.createElement('canvas');
-    face.width = source.width;
-    face.height = source.height;
+    const face = (scratch[i] ??= document.createElement('canvas'));
+    if (face.width !== source.width) [face.width, face.height] = [source.width, source.height];
     const one = face.getContext('2d')!;
+    one.setTransform(1, 0, 0, 1, 0, 0);
     one.drawImage(source, 0, 0);
     one.scale(source.width / TILE, source.width / TILE);
     for (const hole of holes.get(cell * 4 + side) ?? []) one.drawImage(holeSprite(map, 'wall', hole.variant), hole.u - 6, hole.v - 6, 12, 12);
@@ -346,5 +380,5 @@ function paint(map: GameMap, cell: number, ruin: Ruin, main: Projection, variant
       });
     }
   }
-  return { key, image, masks: layers.map(([mask]) => mask) as Picture['masks'], used: 0 };
+  return { key, image, masks: layers.map(([mask]) => mask) as Picture['masks'], used: 0, painted: performance.now() };
 }
