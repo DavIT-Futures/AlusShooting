@@ -306,7 +306,8 @@ export class Menu {
       state.textContent = gun.id === settings.gun ? t({ pl: 'W ręku', en: 'Equipped' }) : own ? t({ pl: 'Masz', en: 'Owned' }) : cash(gun.price);
       card.append(name, state);
       card.addEventListener('click', () => {
-        sound.tap();
+        // Od razu słychać, jak strzela.
+        sound.preview(gunOf(gunCode(gun.id, own?.on)));
         // Broń, którą już masz, od razu trafia do ręki.
         if (own) change({ gun: gun.id });
         again(gun.id);
@@ -632,8 +633,9 @@ function modButton(gun: GunId, id: ModId, done: () => void): HTMLElement {
     if (!own) return;
     const next = { mods: has ? own.mods : [...own.mods, id], on: on ? own.on.filter((other) => other !== id) : [...own.on, id] };
     change({ money: settings.money - (has ? 0 : info.price), guns: { ...settings.guns, [gun]: next } });
-    if (has) sound.tap();
-    else sound.money();
+    if (!has) sound.money();
+    else if (id === 'silencer') sound.preview(gunOf(gunCode(gun, next.on)));
+    else sound.tap();
     done();
   });
   return result;

@@ -101,6 +101,11 @@ export class Renderer {
     this.outdated = true;
   }
 
+  /** Z której strony ekranu jest to miejsce: -1 to lewy brzeg, 1 to prawy. */
+  side(x: number, y: number): number {
+    return this.view.point(x, y).x / (this.view.halfWidth || 1);
+  }
+
   /** Przelicza widok po zmianie ekranu albo przybliżenia. */
   zoom(): void {
     this.scale = Math.sqrt((this.canvas.width * this.canvas.height) / VIEW_AREA) * settings.zoom;

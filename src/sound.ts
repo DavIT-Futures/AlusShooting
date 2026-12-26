@@ -1,9 +1,22 @@
+import { EFFECTS, VERSIONS, type EffectId } from './audio/effects.ts';
+import { reloadSound, shotSound } from './audio/shots.ts';
+import { RATE } from './audio/synth.ts';
 import type { Gun } from './game/guns.ts';
+import type { Block, Floor } from './game/maps.ts';
 import { settings } from './settings.ts';
 
-/** Proste dźwięki tworzone w locie, bez plików. */
+/** Dźwięki powstają w telefonie, bez plików: każdy liczy się raz, a potem gra z pamięci. */
 let context: AudioContext | null = null;
-let hiss: AudioBuffer | null = null;
+let output: AudioNode | null = null;
+const ready = new Map<string, AudioBuffer>();
+const waiting: (() => void)[] = [];
+
+const SHOT_VERSIONS = 3;
+/** Więcej naraz i tak zlewa się w hałas, a telefon by nie nadążał. */
+const MOST_VOICES = 26;
+/** Tyle strzałów jednej postaci może wybrzmiewać naraz. */
+const MOST_SHOTS = 4;
+const TOO_QUIET = 0.02;
 
 function audio(): AudioContext | null {
   if (!settings.sound) return null;
@@ -14,7 +27,15 @@ function audio(): AudioContext | null {
   }
   // Przeglądarka pozwala na dźwięk dopiero po dotknięciu ekranu.
   if (context.state === 'suspended' && !document.hidden) void context.resume();
-  return context.state === 'running' ? context : null;
+  if (context.state !== 'running') return null;
+  if (!output) {
+    // Kilka strzałów naraz nie może trzeszczeć, więc całość jest lekko ściśnięta.
+    const squeeze = new DynamicsCompressorNode(context, { threshold: -16, knee: 14, ratio: 9, attack: 0.002, release: 0.14 });
+    squeeze.connect(new GainNode(context, { gain: 0.95 })).connect(context.destination);
+    output = squeeze;
+    prepareEffects();
+  }
+  return context;
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -24,94 +45,144 @@ document.addEventListener('visibilitychange', () => {
 // Pierwsze dotknięcie odblokowuje dźwięk.
 addEventListener('pointerdown', () => audio(), { passive: true });
 
-function tone(from: number, to: number, seconds: number, type: OscillatorType, volume: number, delay = 0): void {
-  const ctx = audio();
-  if (!ctx || volume < 0.005) return;
-  const start = ctx.currentTime + delay;
-  const osc = new OscillatorNode(ctx, { type, frequency: from });
-  const gain = new GainNode(ctx, { gain: 0 });
-  osc.frequency.setValueAtTime(from, start);
-  osc.frequency.exponentialRampToValueAtTime(to, start + seconds);
-  gain.gain.setValueAtTime(volume, start);
-  gain.gain.exponentialRampToValueAtTime(0.001, start + seconds);
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(start);
-  osc.stop(start + seconds);
-}
-
-function noise(seconds: number, volume: number, frequency: number): void {
-  const ctx = audio();
-  if (!ctx || volume < 0.005) return;
-  if (!hiss) {
-    hiss = ctx.createBuffer(1, ctx.sampleRate / 2, ctx.sampleRate);
-    const data = hiss.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+function bufferOf(key: string, make: () => Float32Array<ArrayBuffer>): AudioBuffer {
+  let buffer = ready.get(key);
+  if (!buffer) {
+    const samples = make();
+    buffer = new AudioBuffer({ length: samples.length, sampleRate: RATE });
+    buffer.copyToChannel(samples, 0);
+    ready.set(key, buffer);
   }
-  const source = new AudioBufferSourceNode(ctx, { buffer: hiss });
-  const filter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency });
-  const gain = new GainNode(ctx, { gain: volume });
-  gain.gain.setValueAtTime(volume, ctx.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + seconds);
-  source.connect(filter).connect(gain).connect(ctx.destination);
-  source.start(0, Math.random() * 0.2);
-  source.stop(ctx.currentTime + seconds);
+  return buffer;
 }
 
-/** `near` od 0 do 1: jak blisko gracza powstał dźwięk. */
+const effectBuffer = (id: EffectId, version: number) => bufferOf(`${id} ${version}`, () => EFFECTS[id](version + 1));
+const shotBuffer = (gun: Gun, version: number) => bufferOf(`${gun.id} ${gun.quiet} ${version}`, () => shotSound(gun, version + 1));
+const reloadBuffer = (gun: Gun) => bufferOf(`reload ${gun.id} ${gun.magazine}`, () => reloadSound(gun));
+
+/** Liczy dźwięki po jednym w wolnych chwilach, żeby gra się nie zacinała. */
+function later(job: () => void): void {
+  waiting.push(job);
+  if (waiting.length === 1) setTimeout(work, 30);
+}
+
+function work(): void {
+  waiting[0]?.();
+  waiting.shift();
+  if (waiting.length > 0) setTimeout(work, 30);
+}
+
+function prepareEffects(): void {
+  for (const id of Object.keys(EFFECTS) as EffectId[]) {
+    for (let version = 0; version < (VERSIONS[id] ?? 1); version++) later(() => effectBuffer(id, version));
+  }
+}
+
+interface Voice {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  owner: unknown;
+}
+let voices: Voice[] = [];
+
+function hush(voice: Voice, seconds: number): void {
+  const now = context!.currentTime;
+  voices = voices.filter((one) => one !== voice);
+  voice.gain.gain.setTargetAtTime(0, now, seconds / 4);
+  voice.source.stop(now + seconds);
+}
+
+interface Playing {
+  /** Jak blisko gracza, od 0 do 1. Daleki dźwięk jest cichszy i stłumiony. */
+  near?: number;
+  /** Strona, od -1 (lewa) do 1 (prawa). */
+  side?: number;
+  volume?: number;
+  rate?: number;
+  delay?: number;
+  owner?: unknown;
+}
+
+function play(pick: () => AudioBuffer, { near = 1, side = 0, volume = 1, rate = 1, delay = 0, owner = null }: Playing = {}): void {
+  const ctx = audio();
+  if (!ctx || near * volume < TOO_QUIET) return;
+  if (voices.length >= MOST_VOICES) hush(voices[0]!, 0.03);
+  const source = new AudioBufferSourceNode(ctx, { buffer: pick(), playbackRate: rate });
+  const gain = new GainNode(ctx, { gain: near * volume });
+  let last: AudioNode = source.connect(gain);
+  if (near < 0.95) last = last.connect(new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 700 + 13000 * near ** 1.5, Q: 0 }));
+  if (side) last = last.connect(new StereoPannerNode(ctx, { pan: Math.max(-0.8, Math.min(0.8, side)) }));
+  last.connect(output!);
+  source.start(ctx.currentTime + delay);
+  const voice = { source, gain, owner };
+  voices.push(voice);
+  source.onended = () => {
+    voices = voices.filter((one) => one !== voice);
+    last.disconnect();
+  };
+}
+
+const any = (count: number) => Math.floor(Math.random() * count);
+const effect = (id: EffectId, playing?: Playing) => play(() => effectBuffer(id, any(VERSIONS[id] ?? 1)), playing);
+const simple = (id: EffectId) => () => effect(id);
+
+const STEPS: Record<Floor, EffectId> = {
+  wood: 'wood', tiles: 'hard', carpet: 'soft', grass: 'soft', concrete: 'hard', road: 'hard', pavement: 'hard', dirt: 'soft', metal: 'metal', sand: 'soft',
+};
+
+const PREVIEW = 'preview';
+const RELOAD = 'reload';
+
+function stopAll(owner: unknown): void {
+  for (const voice of voices.filter((one) => one.owner === owner)) hush(voice, 0.05);
+}
+
+/** `near` od 0 do 1: jak blisko gracza powstał dźwięk, a `side` od -1 do 1: z której strony ekranu. */
 export const sound = {
-  shot(near: number, gun: Gun): void {
-    // Tłumik zostawia tylko ciche pyknięcie.
-    if (gun.quiet) {
-      noise(0.07, 0.2 * near, 1500);
-      return;
+  /** Zawczasu liczy dźwięki broni, które są w tym meczu. */
+  prepare(guns: Iterable<Gun>): void {
+    for (const gun of new Set(guns)) {
+      for (let version = 0; version < SHOT_VERSIONS; version++) later(() => shotBuffer(gun, version));
+      later(() => reloadBuffer(gun));
     }
-    // Krótki trzask, uderzenie i echo. Mocniejsza broń brzmi niżej i dłużej, a każdy strzał odrobinę inaczej.
-    const heavy = gun.flash;
-    const pitch = (0.92 + Math.random() * 0.16) / Math.sqrt(heavy);
-    const loud = near * Math.min(1.3, 0.55 + heavy * 0.45);
-    noise(0.05, 0.42 * loud, 6500 * near + 800);
-    noise(Math.min(0.48, 0.2 * heavy + 0.05), 0.32 * loud, (700 + 1200 * near) * pitch);
-    tone(190 * pitch, 42, 0.12 * heavy, 'triangle', 0.4 * loud);
   },
-  /** Kula odłupuje tynk. */
-  wall: (near: number) => noise(0.06, 0.13 * near, 1800 + Math.random() * 1500),
-  crumble: (near: number) => noise(0.45, 0.6 * near, 420),
-  money: () => {
-    tone(1320, 1320, 0.05, 'square', 0.06);
-    tone(1760, 1760, 0.12, 'square', 0.06, 0.06);
+  shot(near: number, side: number, gun: Gun, owner: unknown): void {
+    const before = voices.filter((voice) => voice.owner === owner);
+    if (before.length >= MOST_SHOTS) hush(before[0]!, 0.04);
+    play(() => shotBuffer(gun, any(SHOT_VERSIONS)), { near, side, rate: 0.97 + Math.random() * 0.06, owner });
   },
-  head: () => {
-    tone(1500, 1500, 0.06, 'square', 0.09);
-    tone(2250, 2100, 0.16, 'triangle', 0.22, 0.05);
+  /** W Zbrojowni: krótka seria z broni automatycznej albo jeden strzał. */
+  preview(gun: Gun): void {
+    stopAll(PREVIEW);
+    const shots = gun.every < 0.16 ? Math.round(0.45 / gun.every) : 1;
+    for (let i = 0; i < shots; i++) play(() => shotBuffer(gun, i % SHOT_VERSIONS), { delay: i * gun.every, volume: 0.7, owner: PREVIEW });
   },
-  toss: () => noise(0.12, 0.16, 1400),
+  reload(gun: Gun): void {
+    stopAll(RELOAD);
+    play(() => reloadBuffer(gun), { owner: RELOAD });
+  },
+  /** Kula trafia w przeszkodę. */
+  wall: (near: number, side: number, block: Block) => effect(block === 'wall' ? 'brick' : 'plank', { near, side, rate: 0.9 + Math.random() * 0.2 }),
+  crumble: (near: number, side: number) => effect('crumble', { near, side }),
+  step: (near: number, side: number, floor: Floor) => effect(STEPS[floor], { near, side, rate: 0.92 + Math.random() * 0.16 }),
   /** `kind`: 0 wybuchowy, 1 dymny, 2 oślepiający. */
-  blast(kind: number, near: number): void {
-    if (kind === 1) return noise(0.45, 0.35 * near, 2600);
-    noise(kind === 0 ? 0.5 : 0.3, 0.9 * near, kind === 0 ? 500 + 900 * near : 5000);
-    tone(kind === 0 ? 110 : 320, kind === 0 ? 26 : 60, kind === 0 ? 0.7 : 0.25, 'triangle', 0.8 * near);
-    if (kind === 2) tone(3100, 2900, 1.6, 'sine', 0.09 * near, 0.1);
+  blast: (kind: number, near: number, side: number) => effect(kind === 0 ? 'explosion' : kind === 1 ? 'smoke' : 'flash', { near, side }),
+  down(): void {
+    stopAll(RELOAD);
+    effect('down');
   },
-  hit: () => tone(1150, 900, 0.05, 'square', 0.09),
+  money: simple('money'),
+  head: simple('head'),
+  toss: simple('toss'),
+  hit: simple('hit'),
   /** Kula w hełm albo kamizelkę. */
-  armor: () => {
-    tone(2600, 1700, 0.07, 'triangle', 0.16);
-    noise(0.05, 0.12, 3500);
-  },
-  hurt: () => tone(190, 70, 0.16, 'sawtooth', 0.16),
-  out: () => {
-    tone(660, 660, 0.07, 'square', 0.1);
-    tone(990, 990, 0.13, 'square', 0.1, 0.07);
-  },
-  down: () => tone(420, 60, 0.6, 'triangle', 0.3),
-  reload: () => {
-    noise(0.04, 0.3, 3000);
-    tone(1500, 700, 0.04, 'square', 0.05, 0.9);
-  },
-  heal: () => tone(420, 1050, 0.25, 'triangle', 0.25),
-  light: () => noise(0.025, 0.4, 5000),
-  tap: () => tone(620, 780, 0.05, 'square', 0.05),
-  wave: () => [330, 440, 554].forEach((f, i) => tone(f, f, 0.16, 'square', 0.08, i * 0.13)),
-  win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.25, 'square', 0.09, i * 0.15)),
-  lose: () => [392, 330, 262].forEach((f, i) => tone(f, f, 0.3, 'triangle', 0.22, i * 0.22)),
+  armor: simple('armor'),
+  hurt: simple('hurt'),
+  out: simple('out'),
+  heal: simple('heal'),
+  light: simple('light'),
+  tap: simple('tap'),
+  wave: simple('wave'),
+  win: simple('win'),
+  lose: simple('lose'),
 };

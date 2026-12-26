@@ -4,7 +4,8 @@ import '@fontsource/rubik/700.css';
 import './style.css';
 import { SystemBars } from '@capacitor/core';
 import { addHuman, createWorld, equip, GRENADES, handToBot, MAX_HP, update, wear, type Config, type Fighter, type World, type WorldEvent } from './game/world.ts';
-import { cellCenter } from './game/geometry.ts';
+import { cellAt, cellCenter } from './game/geometry.ts';
+import { gunOf } from './game/guns.ts';
 import { MAPS } from './game/maps.ts';
 import { MEDKIT_WAIT } from './game/gear.ts';
 import { Hud } from './hud.ts';
@@ -18,6 +19,7 @@ import { sound } from './sound.ts';
 import { confirmStarted, watchForUpdates } from './updates.ts';
 import { Minimap } from './view/minimap.ts';
 import { Renderer } from './view/renderer.ts';
+import { wallStyle } from './view/textures.ts';
 
 const find = (selector: string) => document.querySelector<HTMLElement>(selector)!;
 const canvas = find('#view') as HTMLCanvasElement;
@@ -79,6 +81,8 @@ function begin(next: World): void {
   medkitWait = 0;
   renderer.reset(focus);
   input.clear();
+  strides.clear();
+  if (next.player) sound.prepare([gunOf(chosenGun()), ...next.fighters.map((fighter) => fighter.gun)]);
 }
 
 function showGame(): void {
@@ -282,11 +286,32 @@ addEventListener('popstate', () => {
   history.pushState(null, '');
 });
 
+/** Jak blisko gracza jest to miejsce, od 0 (już nie słychać) do 1, i z której strony ekranu. */
+function heard(x: number, y: number, player: Fighter, reach: number): [near: number, side: number] {
+  return [Math.max(0, 1 - Math.hypot(x - player.x, y - player.y) / reach) ** 1.4, renderer.side(x, y)];
+}
+
+/** Tyle przechodzi ludzik między jednym a drugim krokiem w swojej animacji. */
+const STRIDE = Math.PI / 0.065;
+const strides = new Map<number, number>();
+function playSteps(player: Fighter): void {
+  for (const fighter of world.fighters) {
+    const stride = Math.floor(fighter.walked / STRIDE);
+    if (strides.get(fighter.id) === stride) continue;
+    strides.set(fighter.id, stride);
+    const floor = world.map.floor[cellAt(world.map, fighter.x, fighter.y)];
+    if (!fighter.alive || fighter.speed < 60 || !floor) continue;
+    const [near, side] = heard(fighter.x, fighter.y, player, 520);
+    // Własne kroki są cichsze, żeby nie zagłuszały cudzych.
+    sound.step(fighter === player ? 0.55 : near, fighter === player ? 0 : side, floor);
+  }
+}
+
 function playSound(event: WorldEvent, player: Fighter): void {
   switch (event.type) {
     case 'shot': {
-      const distance = Math.hypot(event.x - player.x, event.y - player.y);
-      sound.shot(Math.max(0, 1 - distance / 1100) ** 1.5, event.by.gun);
+      const [near, side] = heard(event.x, event.y, player, 1200);
+      sound.shot(event.by === player ? 1 : near * 0.8, event.by === player ? 0 : side, event.by.gun, event.by);
       break;
     }
     case 'hit':
@@ -305,18 +330,20 @@ function playSound(event: WorldEvent, player: Fighter): void {
       if (event.by === player) sound.toss();
       break;
     case 'blast':
-      sound.blast(event.kind, Math.max(0, 1 - Math.hypot(event.x - player.x, event.y - player.y) / 1500));
+      sound.blast(event.kind, ...heard(event.x, event.y, player, 1700));
       break;
-    case 'wall':
-      sound.wall(Math.max(0, 1 - Math.hypot(event.x - player.x, event.y - player.y) / 700) * Math.min(1, 0.3 + event.power / 25));
+    case 'wall': {
+      const [near, side] = heard(event.x, event.y, player, 750);
+      sound.wall(near * Math.min(1, 0.3 + event.power / 25), side, wallStyle(world.map).core === 'log' ? 'crate' : (world.map.block[event.cell] ?? 'wall'));
       break;
+    }
     case 'crumble': {
       const { x, y } = cellCenter(world.map, event.cell);
-      sound.crumble(Math.max(0, 1 - Math.hypot(x - player.x, y - player.y) / 1200));
+      sound.crumble(...heard(x, y, player, 1300));
       break;
     }
     case 'reload':
-      if (event.by === player) sound.reload();
+      if (event.by === player) sound.reload(player.gun);
       break;
     case 'heal':
       if (event.who === player) sound.heal();
@@ -393,6 +420,7 @@ function step(dt: number): void {
       hud.react(event, player);
       playSound(event, player);
     }
+    if (player) playSteps(player);
     world.events.length = 0;
     if (player) hud.update(world, player, input.kind, medkitWait);
     minimap.draw(world);
