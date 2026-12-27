@@ -369,3 +369,20 @@ test('drugi telefon chodzi pełną prędkością mimo opóźnienia łącza', () 
   assert.ok(slowest > 200, `najwolniej ${slowest}`);
   assert.ok(Math.abs(mirror.world.player!.x - remote.x) < 6, 'oba telefony widzą to samo miejsce');
 });
+
+test('kod broni przenosi dodatki i wraca do pistoletu przy złym numerze', () => {
+  const baseRifle = gunOf(gunCode('rifle'));
+  const moddedRifle = gunOf(gunCode('rifle', ['magazine', 'barrel', 'stock', 'silencer']));
+
+  assert.equal(moddedRifle.id, 'rifle');
+  assert.equal(moddedRifle.quiet, true);
+  assert.equal(moddedRifle.magazine, Math.round(baseRifle.magazine * 1.5));
+  assert.ok(Math.abs(moddedRifle.damage - baseRifle.damage * 1.15) < 1e-9);
+  assert.ok(Math.abs(moddedRifle.spread - baseRifle.spread * 0.55) < 1e-9);
+  assert.ok(Math.abs(moddedRifle.flash - baseRifle.flash * 0.25) < 1e-9);
+  assert.equal(moddedRifle.tip, baseRifle.tip + 11);
+
+  assert.equal(gunOf(-1).id, 'pistol');
+  assert.equal(gunOf(1.5).id, 'pistol');
+  assert.equal(gunOf(999999).id, 'pistol');
+});
