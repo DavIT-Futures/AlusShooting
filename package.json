@@ -1,7 +1,7 @@
 {
   "name": "alusshooting",
   "private": true,
-  "version": "1.8.0",
+  "version": "1.8.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -26,5 +26,6 @@
     "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
-  }
+  },
+  "author": "DavIT Futures (https://davit.com.pl)"
 }

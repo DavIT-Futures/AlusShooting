@@ -123,7 +123,7 @@ h1, h2, .button, .score b, .notice { font-family: 'Russo One', Rubik, sans-serif
 /* Menu */
 #menu { padding: var(--top) var(--right) var(--bottom) var(--left); overflow-y: auto; }
 #menu.none { display: none; }
-#menu.setup, #menu.options, #menu.together, #menu.armory, #menu.wardrobe { background: rgba(10, 13, 28, 0.93); }
+#menu.setup, #menu.options, #menu.credits, #menu.together, #menu.armory, #menu.wardrobe { background: rgba(10, 13, 28, 0.93); }
 #menu.pause, #menu.results, #menu.waiting { background: rgba(10, 13, 28, 0.7); display: grid; place-items: center; }
 
 .button { min-height: 3rem; padding: 0.5rem 1.4rem; border: 2px solid var(--line); border-radius: 0.8rem; background: var(--panel); color: var(--text); font-size: 1.1rem; cursor: pointer; }
@@ -137,6 +137,13 @@ h1, h2, .button, .score b, .notice { font-family: 'Russo One', Rubik, sans-serif
 .name h1 { margin: 0; font-size: clamp(2.8rem, 9.5vw, 7rem); line-height: 0.98; color: var(--beam); text-shadow: 0 0 2.5rem rgba(255, 217, 138, 0.45); }
 .name h1 span { display: block; color: var(--text); text-shadow: none; }
 .name p { margin: 0.75rem 0 0; color: var(--soft); }
+.name footer { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.3rem; margin-top: 0.4rem; color: var(--soft); font-size: 0.85rem; }
+.name footer .link { min-height: 2.75rem; padding: 0.8rem 0.5rem; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.authors { display: grid; gap: 1.1rem; text-align: center; }
+.authors p { margin: 0; font-size: 1.35rem; }
+.authors small { display: block; color: var(--soft); font-size: 0.85rem; }
+.authors .link { color: var(--beam); }
+.authors p.about { margin: 0 auto; font-size: 0.85rem; }
 .side { display: grid; gap: 0.75rem; width: min(17rem, 42vw); flex-shrink: 0; }
 .link { padding: 0.5rem; color: var(--soft); text-align: center; }
 
@@ -252,6 +259,7 @@ input { flex: 1; min-width: 0; max-width: 16rem; min-height: 2.8rem; padding: 0.
 @media (orientation: portrait) {
   #menu.title { flex-direction: column; justify-content: center; text-align: center; }
   .side { width: min(18rem, 80vw); }
+  .name footer { justify-content: center; }
   .choices, .halves, .gun-detail, .gear, .wardrobe-body { grid-template-columns: 1fr; }
   .room { flex-wrap: wrap; }
   .feed { top: calc(var(--top) + 4rem); right: var(--right); }

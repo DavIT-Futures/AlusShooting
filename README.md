@@ -47,4 +47,6 @@ Wyjątkiem są zmiany w części androidowej, na przykład nowa wtyczka Capacito
 
 APK podpisuje klucz z sekretu `ANDROID_KEYSTORE` w ustawieniach repo. Klucza nie wolno dodawać do repo.
 
+Autorzy: Alus i wujek Dawid, współautor: [DavIT Futures](https://davit.com.pl). Pomysły wspólne. © 2026 DavIT Futures.
+
 Projekt używa TypeScript, Vite i [Capacitor](https://capacitorjs.com).

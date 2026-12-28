@@ -6,7 +6,7 @@ import { SKINS, type SkinKind } from './game/skins.ts';
 import { ROUNDS, type Config, type Fighter, type World } from './game/world.ts';
 import { nameOf } from './hud.ts';
 import { t, type Words } from './language.ts';
-import { PROJECT_URL } from './links.ts';
+import { PROJECT_URL, STUDIO_URL } from './links.ts';
 import { cleanName, RoomFailure, type HostRoom } from './net/room.ts';
 import { change, chosenGear, chosenGun, chosenStyle, settings, type Difficulty, type FireMode, type ModeId, type RoundLength, type Stains, type TimeOfDay, type ViewMode } from './settings.ts';
 import { sound } from './sound.ts';
@@ -27,7 +27,7 @@ export interface MenuActions {
   planChanged(): void;
 }
 
-type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'armory' | 'wardrobe' | 'pause' | 'results';
+type Screen = 'none' | 'title' | 'setup' | 'together' | 'waiting' | 'options' | 'credits' | 'armory' | 'wardrobe' | 'pause' | 'results';
 
 const MODES: { id: ModeId; name: Words; about: Words }[] = [
   { id: 'deathmatch', name: { pl: 'Deathmatch', en: 'Deathmatch' }, about: { pl: 'Każdy na każdego', en: 'Everyone for themselves' } },
@@ -91,7 +91,31 @@ export class Menu {
     }
     const name = element('div', 'name');
     name.innerHTML = `<h1>Alus <span>Shooting</span></h1><p>${t({ pl: 'Wersja', en: 'Version' })} ${version}</p>`;
+    const footer = element('footer', '');
+    footer.append('© 2026', link('DavIT Futures', STUDIO_URL), button(t({ pl: 'O autorach', en: 'Credits' }), () => this.credits(), 'link'));
+    name.append(footer);
     this.show('title', name, side);
+  }
+
+  private credits(): void {
+    this.back = () => this.title();
+    const box = element('div', 'authors');
+    const line = (role: string, ...who: (Node | string)[]) => {
+      const row = element('p', '');
+      const label = element('small', '');
+      label.textContent = role;
+      row.append(label, ...who);
+      box.append(row);
+    };
+    line(t({ pl: 'Autorzy', en: 'Authors' }), t({ pl: 'Alus i wujek Dawid', en: 'Alus and Uncle Dawid' }));
+    line(t({ pl: 'Współautor', en: 'Co-author' }), link('DavIT Futures', STUDIO_URL));
+    line(t({ pl: 'Pomysły', en: 'Ideas' }), t({ pl: 'wspólne', en: 'all of us together' }));
+    const tools = element('p', 'about');
+    tools.textContent = t({ pl: 'W grze działają też: Capacitor, PeerJS oraz kroje pisma Rubik i Russo One.', en: 'The game also uses Capacitor, PeerJS and the Rubik and Russo One typefaces.' });
+    const year = element('p', 'about');
+    year.textContent = `Alus Shooting ${version} · © 2026 DavIT Futures`;
+    box.append(tools, year);
+    this.show('credits', header(t({ pl: 'O autorach', en: 'Credits' }), () => this.back()), box);
   }
 
   /** Gra na kilku telefonach: jeden zakłada grę, a reszta wpisuje jego kod. */
