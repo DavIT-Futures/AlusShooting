@@ -101,9 +101,19 @@ export const EFFECTS = {
   down(): Samples {
     const synth = new Synth(1.3, 10);
     synth.tone(0, 1, 330, 70, 0.32, 0.01, 0.25).tone(0, 0.5, 333, 69, 0.32, 0.01, 0.25);
-    // Ludzik upada na ziemię.
-    synth.tone(0.42, 1.4, 120, 48, 0.07).hiss({ at: 0.42, volume: 0.8, fade: 0.05, from: 600, to: 200 });
     return synth.finish(0.5);
+  },
+  /** Ludzik upada na ziemię. */
+  fall(): Samples {
+    const synth = new Synth(0.5, 15);
+    synth.tone(0, 1.3, 125, 50, 0.06).hiss({ volume: 1, fade: 0.05, from: 900, to: 220 });
+    return synth.clank(0.07, 0.25, 1500, 0.02).hiss({ at: 0.1, volume: 0.4, fade: 0.03, from: 700 }).finish(0.4);
+  },
+  /** Syk przegrzanej lufy. */
+  overheat(): Samples {
+    const synth = new Synth(1.6, 16);
+    synth.clank(0, 0.5, 1300, 0.03).clank(0.07, 0.3, 1700, 0.02);
+    return synth.hiss({ at: 0.03, volume: 0.9, rise: 0.05, fade: 0.38, from: 6500, to: 3000, slide: 0.6, pass: 'band', sharp: 0.7 }).finish(0.34);
   },
   out: () => melody([784, 1175], 0.075, 0.1, 0.3),
   heal(): Samples {

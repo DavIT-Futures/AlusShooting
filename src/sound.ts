@@ -171,6 +171,9 @@ export const sound = {
     stopAll(RELOAD);
     effect('down');
   },
+  /** `delay` to czas do uderzenia o ziemię. */
+  fall: (near: number, side: number, delay: number) => effect('fall', { near, side, delay }),
+  overheat: simple('overheat'),
   money: simple('money'),
   head: simple('head'),
   toss: simple('toss'),

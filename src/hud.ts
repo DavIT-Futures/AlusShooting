@@ -19,6 +19,7 @@ export class Hud {
   private readonly bar: HTMLElement;
   private readonly hp: HTMLElement;
   private readonly ammo: HTMLElement;
+  private readonly barrel: HTMLElement;
   private readonly score: HTMLElement;
   private readonly feed: HTMLElement;
   private readonly notice: HTMLElement;
@@ -39,6 +40,7 @@ export class Hud {
     this.bar = find('.health i');
     this.hp = find('.health b');
     this.ammo = find('.ammo');
+    this.barrel = find('.barrel i');
     this.score = find('.score');
     this.feed = find('.feed');
     this.notice = find('.notice');
@@ -94,7 +96,9 @@ export class Hud {
     this.bar.style.scale = `${hp / MAX_HP} 1`;
     this.root.classList.toggle('weak', player.alive && hp <= 35);
     this.write(this.hp, String(hp));
-    this.write(this.ammo, player.reloading > 0 ? t({ pl: 'Przeładowanie…', en: 'Reloading…' }) : `${player.ammo} / ${player.gun.magazine}`);
+    this.barrel.style.scale = `${player.alive ? player.warm : 0} 1`;
+    this.root.classList.toggle('overheated', player.alive && player.overheated);
+    this.write(this.ammo, player.reloading > 0 ? t({ pl: 'Przeładowanie…', en: 'Reloading…' }) : player.overheated ? t({ pl: 'Broń stygnie…', en: 'Cooling down…' }) : `${player.ammo} / ${player.gun.magazine}`);
     const left = player.grenades[GRENADES.indexOf(kind)] ?? 0;
     this.write(this.grenadesLeft, String(left));
     this.write(this.kindName, t(KIND_NAMES[kind]));

@@ -17,6 +17,7 @@ import { GuestRoom, HostRoom } from './net/room.ts';
 import { change, chosenGear, chosenGun, chosenStyle, FARTHEST, NEAREST, settings, TILT_ORDER } from './settings.ts';
 import { sound } from './sound.ts';
 import { confirmStarted, watchForUpdates } from './updates.ts';
+import { FALL_TIME } from './view/fallen.ts';
 import { Minimap } from './view/minimap.ts';
 import { Renderer } from './view/renderer.ts';
 import { wallStyle } from './view/textures.ts';
@@ -47,6 +48,7 @@ let host: HostRoom | null = null;
 let guest: GuestRoom | null = null;
 let mirror: Mirror | null = null;
 let sendIn = 0;
+let wasOverheated = false;
 let recorder = new Recorder(0);
 let gameNumber = Math.floor(Math.random() * 1e6);
 /** Ile razy jeszcze powtórzyć prośbę o przeładowanie, bo pojedyncza wiadomość może zginąć. */
@@ -319,6 +321,7 @@ function playSound(event: WorldEvent, player: Fighter): void {
       else if (event.by === player) event.armor ? sound.armor() : event.head ? sound.head() : sound.hit();
       break;
     case 'out':
+      sound.fall(...heard(event.target.x, event.target.y, player, 900), FALL_TIME);
       if (event.target === player) sound.down();
       else if (event.by === player) {
         sound.out();
@@ -421,6 +424,8 @@ function step(dt: number): void {
       playSound(event, player);
     }
     if (player) playSteps(player);
+    if (player?.overheated && !wasOverheated) sound.overheat();
+    wasOverheated = player?.overheated ?? false;
     world.events.length = 0;
     if (player) hud.update(world, player, input.kind, medkitWait);
     minimap.draw(world);

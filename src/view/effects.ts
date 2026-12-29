@@ -224,11 +224,15 @@ export class Effects {
   }
 
   out(x: number, y: number, color: string | null, shirt: string): void {
-    this.sprays(8, 0, Math.PI, 80, (vx, vy) => this.add('puff', x, y, 15, { vx, vy, vz: 14, color: '#dfe5f2', alpha: 0.4, size: 13, grow: 2.2, life: between(0.5, 0.9) }));
     this.sprays(12, 0, Math.PI, 240, (vx, vy) => this.add('puff', x, y, 24, { vx, vy, vz: between(40, 170), gravity: 480, color: color ?? shirt, alpha: 1, size: between(4, 7), grow: 0.7, drag: 2, life: between(0.4, 0.8) }));
     if (!color) return;
     this.stain(x, y, color, between(88, 112));
     for (let i = 0; i < 3; i++) this.stain(x + between(-46, 46), y + between(-46, 46), color, between(24, 42));
+  }
+
+  /** Kurz, gdy ludzik upada na ziemię. */
+  thud(x: number, y: number): void {
+    this.sprays(9, 0, Math.PI, 85, (vx, vy) => this.add('puff', x + vx * 0.15, y + vy * 0.15, 3, { vx, vy, vz: 8, color: '#cfc8ba', alpha: 0.38, size: between(9, 14), grow: 2, life: between(0.4, 0.8) }));
   }
 
   private stain(x: number, y: number, color: string, size: number): void {

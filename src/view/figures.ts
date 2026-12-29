@@ -18,12 +18,12 @@ export const LOOKS = [
   { shirt: '#c9cfd8', dark: '#7f8794', hat: '#565d69' },
 ];
 
-const OUTLINE = '#1a1d2e';
-const HELMET_COLOR = '#4c5a3c';
+export const OUTLINE = '#1a1d2e';
+export const HELMET_COLOR = '#4c5a3c';
 const HELMET_LIGHT = '#66774f';
-const VEST_COLOR = '#3d4a35';
+export const VEST_COLOR = '#3d4a35';
 
-const SKIN = '#f3c79b';
+export const SKIN = '#f3c79b';
 
 interface Clothes {
   shirt: string;
@@ -74,6 +74,7 @@ export function drawFighter(ctx: Ctx, fighter: Fighter, clock: number): void {
   ctx.fillStyle = paint.dark ?? '#30364a';
   box(ctx, 10 - recoil, -4, barrel - 10, 8, 2);
   if (gun.quiet) box(ctx, barrel - recoil, -5, 11, 10, 2);
+  glowingBarrel(ctx, fighter, barrel - recoil, 8);
   if (!short) {
     ctx.fillStyle = paint.light ?? (gun.wood ? '#8a5a30' : '#4d566f');
     box(ctx, 14 - recoil, gun.type === 'heavy' ? -8 : -6, gun.type === 'heavy' ? 19 : 13, gun.type === 'heavy' ? 16 : 12, 3);
@@ -204,6 +205,7 @@ export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, da
         ctx.fillStyle = paint('#3a4259');
         ctx.fillRect(barrel - recoil, -4, 11, 8);
       }
+      glowingBarrel(ctx, fighter, barrel - recoil, wide);
       ctx.fillStyle = paint(SKIN);
       ellipse(ctx, 26 - recoil, -3, 4.5, 4.5);
       ellipse(ctx, 16 - recoil, 4, 4.5, 4.5);
@@ -247,6 +249,14 @@ export function drawTallFighter(ctx: Ctx, view: Projection, fighter: Fighter, da
     ctx.arc(0, 0, 31, 0, Math.PI * 2);
     ctx.stroke();
   }
+}
+
+/** Mocno rozgrzana lufa robi się czerwona. */
+function glowingBarrel(ctx: Ctx, { warm, gun }: Fighter, end: number, width: number): void {
+  if (!(warm > 0.45)) return;
+  ctx.fillStyle = `rgba(255, ${Math.round(150 - 90 * warm)}, 30, ${(warm - 0.45) * 1.5})`;
+  const long = (gun.tip - 8) * 0.55;
+  ctx.fillRect(end - long, -width / 2, long, width);
 }
 
 function thick(ctx: Ctx, x1: number, y1: number, x2: number, y2: number, width: number, color: string): void {

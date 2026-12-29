@@ -20,6 +20,7 @@ import { t } from '../language.ts';
 import { settings } from '../settings.ts';
 import { damageLevel, drawSolid, solidsOf, type Solid } from './blocks.ts';
 import { Effects, GUN_HEIGHT, softSprite } from './effects.ts';
+import { drawBody, FALL_TIME, isGone, middleOf, newBody, type Body } from './fallen.ts';
 import { clothesOf, drawFighter, drawTallFighter, LOOKS } from './figures.ts';
 import { Shade, type Light } from './lights.ts';
 import { drawMap, repaintMap } from './mapArt.ts';
@@ -80,6 +81,10 @@ export class Renderer {
   private viewHeight = 0;
   private shake = 0;
   private visible = new Set<Fighter>();
+  /** Kto był na nogach w poprzedniej klatce i skąd dostał ostatni strzał. */
+  private standing = new Set<Fighter>();
+  private readonly pushed = new Map<Fighter, number>();
+  private bodies: Body[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -156,6 +161,9 @@ export class Renderer {
     this.view.cameraX = focus.x;
     this.view.cameraY = focus.y;
     this.effects.clear();
+    this.standing.clear();
+    this.pushed.clear();
+    this.bodies = [];
     this.holes.clear();
     this.marks = [];
     this.ruins.clear();
@@ -183,6 +191,7 @@ export class Renderer {
     this.visible = new Set(world.fighters.filter((fighter) => fighter.alive && (!viewer || fighter === viewer || this.shows(world, viewer, fighter))));
     for (const brick of this.ruins.wear(world.map)) this.effects.brick(brick);
     if (!frozen) {
+      this.dropBodies(world, viewer, dt);
       this.smokeBarrels(dt);
       this.effects.update(dt);
     }
@@ -208,6 +217,7 @@ export class Renderer {
     } else {
       this.drawWallDamage(world.map);
       this.drawMedkits(world);
+      for (const body of this.bodies) if (this.showsBody(world, viewer, body)) drawBody(ctx, view, body, 0);
       for (const fighter of this.visible) {
         view.floor(ctx);
         drawFighter(ctx, fighter, world.clock);
@@ -239,6 +249,31 @@ export class Renderer {
     return !viewer.alive || fighter.team === viewer.team || isVisible(world, viewer, fighter);
   }
 
+  /** Kto właśnie przestał stać, ten pada, leży chwilę i dopiero znika. */
+  private dropBodies(world: World, viewer: Fighter | null, dt: number): void {
+    const now = new Set(world.fighters.filter((fighter) => fighter.alive));
+    for (const fighter of this.standing) {
+      if (now.has(fighter)) continue;
+      // Leżącego nie ma dwa razy, nawet gdy zaraz po powrocie znowu upadnie.
+      this.bodies = this.bodies.filter((body) => body.fighter.id !== fighter.id);
+      this.bodies.push(newBody(world.map, fighter, this.pushed.get(fighter) ?? fighter.aim + Math.PI));
+      this.pushed.delete(fighter);
+    }
+    this.standing = now;
+    for (const body of this.bodies) {
+      body.age += dt;
+      if (body.landed || body.age < FALL_TIME) continue;
+      body.landed = true;
+      const { x, y } = middleOf(body);
+      if (this.showsBody(world, viewer, body)) this.effects.thud(x, y);
+    }
+    this.bodies = this.bodies.filter((body) => !isGone(body));
+  }
+
+  private showsBody(world: World, viewer: Fighter | null, { fighter }: Body): boolean {
+    return this.view.sees(fighter, 90) && (!viewer || fighter.id === viewer.id || this.shows(world, viewer, fighter));
+  }
+
   private moveCamera(world: World, focus: Fighter, dt: number): void {
     const ahead = focus.human ? focus.gun.sight : 40;
     const follow = Math.min(1, dt * 7);
@@ -257,9 +292,11 @@ export class Renderer {
 
   /** Po dłuższej serii z lufy jeszcze przez chwilę leci dym. */
   private smokeBarrels(dt: number): void {
-    for (const { gun, heat, sinceShot, aim, x, y } of this.visible) {
-      if (gun.quiet || heat < 0.25 || sinceShot < 0.05 || Math.random() > dt * 26) continue;
-      this.effects.barrelSmoke(x + Math.cos(aim) * gun.tip, y + Math.sin(aim) * gun.tip, 0, 0, 0.32 * heat + 0.08);
+    for (const { gun, heat, warm, overheated, sinceShot, aim, x, y } of this.visible) {
+      // Przegrzana broń dymi gęsto, nawet z tłumikiem.
+      const smoke = overheated ? 1 : Math.max(gun.quiet ? 0 : heat, warm - 0.4);
+      if (smoke < 0.25 || sinceShot < 0.05 || Math.random() > dt * (overheated ? 45 : 26)) continue;
+      this.effects.barrelSmoke(x + Math.cos(aim) * gun.tip, y + Math.sin(aim) * gun.tip, 0, 0, 0.32 * smoke + 0.08);
     }
   }
 
@@ -356,6 +393,11 @@ export class Renderer {
     for (const fighter of this.visible) {
       if (!view.sees(fighter, 80)) continue;
       items.push({ depth: view.depth(fighter.x, fighter.y), draw: () => drawTallFighter(ctx, view, fighter, Math.min(fighter === viewer ? 0.45 : 0.8, shade.at(fighter.x, fighter.y)), world.clock, fighter === viewer) });
+    }
+    for (const body of this.bodies) {
+      if (!this.showsBody(world, viewer, body)) continue;
+      const { x, y } = middleOf(body);
+      items.push({ depth: view.depth(x, y) - 12, draw: () => drawBody(ctx, view, body, Math.min(0.8, shade.at(x, y))) });
     }
     items.sort((a, b) => a.depth - b.depth);
     this.drawMedkits(world);
@@ -646,6 +688,7 @@ export class Renderer {
       case 'hit': {
         const { target, by, x, y } = event;
         const angle = Math.atan2(target.y - by.y, target.x - by.x);
+        if (target !== by) this.pushed.set(target, angle);
         effects.hit(x, y, angle, target.shield > 0 || event.armor ? null : this.stainColor(target), event.head === 1);
         if (event.armor) effects.spark(x, y, angle + Math.PI);
         if (target === viewer) this.shake = Math.max(this.shake, 9);

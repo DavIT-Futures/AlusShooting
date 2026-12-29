@@ -32,6 +32,9 @@ export const ROUNDS = {
 /** Pocisk, który przejdzie tak blisko środka ludzika, trafia w głowę. */
 const HEAD_RADIUS = 6;
 const COOLING = 2;
+/** Jaka część przegrzania stygnie w ciągu sekundy i do ilu musi ostygnąć przegrzana broń, żeby znowu strzelać. */
+const BARREL_COOLING = 0.3;
+const COOL_ENOUGH = 0.35;
 const LASER_REACH = 1500;
 const RESPAWN_TIME = 2.5;
 const SHIELD_TIME = 1.6;
@@ -132,6 +135,9 @@ export interface Fighter extends Point {
   light: boolean;
   /** Rozgrzanie broni od 0 do 1. */
   heat: number;
+  /** Temperatura lufy od 0 do 1. Przy 1 broń się przegrzewa i milknie, aż ostygnie. */
+  warm: number;
+  overheated: boolean;
   /** Ile sekund jeszcze nic nie widzi po granacie oślepiającym. */
   blind: number;
   /** Ile zostało granatów, w kolejności z `GRENADES`. */
@@ -336,6 +342,8 @@ export function createFighter(world: World, identity: Identity): Fighter {
     cooldown: 0,
     light: world.config.time === 'night',
     heat: 0,
+    warm: 0,
+    overheated: false,
     blind: 0,
     grenades: GRENADES.map(() => GRENADES_PER_LIFE),
     remotePulls: -1,
@@ -384,7 +392,7 @@ function spawn(world: World, fighter: Fighter): void {
   fighter.safe = { x, y };
   const aim = Math.atan2(map.height / 2 - y, map.width / 2 - x);
   fighter.gun = fighter.human ? gunOf(fighter.nextGun) : randomGun(world);
-  Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: fighter.gun.magazine, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99, heat: 0, blind: 0 });
+  Object.assign(fighter, { x, y, aim, hp: MAX_HP, alive: true, ammo: fighter.gun.magazine, reloading: 0, cooldown: 0, sinceHurt: 99, sinceShot: 99, heat: 0, warm: 0, overheated: false, blind: 0 });
   fighter.grenades = GRENADES.map(() => GRENADES_PER_LIFE);
   mendArmor(fighter);
   Object.assign(fighter.controls, { fire: false, pulls: 0, toss: null, heal: false });
@@ -488,6 +496,8 @@ export function moveFighter(fighter: Fighter, dt: number): void {
   fighter.sinceShot += dt;
   fighter.sinceHurt += dt;
   fighter.heat = Math.max(0, fighter.heat - COOLING * dt);
+  fighter.warm = Math.max(0, fighter.warm - BARREL_COOLING * dt);
+  if (fighter.warm <= COOL_ENOUGH) fighter.overheated = false;
   fighter.blind = Math.max(0, fighter.blind - dt);
   if (fighter.sinceHurt > REST_BEFORE_HEALING) fighter.hp = Math.min(MAX_HP, fighter.hp + HEALING_PER_SECOND * dt);
 }
@@ -514,7 +524,8 @@ function useGun(world: World, fighter: Fighter, dt: number): void {
 /** Oddaje strzał, jeśli ktoś trzyma spust albo nacisnął przycisk, a broń jest gotowa. */
 export function shoot(world: World, fighter: Fighter): void {
   const { controls, gun } = fighter;
-  if (!(controls.fire || controls.pulls > 0) || fighter.cooldown > 0) return;
+  if (fighter.overheated) controls.pulls = 0;
+  if (fighter.overheated || !(controls.fire || controls.pulls > 0) || fighter.cooldown > 0) return;
   if (!controls.fire) controls.pulls--;
   // Reszta z poprzedniej klatki sprawia, że seria idzie równo niezależnie od liczby klatek.
   fighter.cooldown = gun.every + Math.max(-0.03, fighter.cooldown);
@@ -523,6 +534,9 @@ export function shoot(world: World, fighter: Fighter): void {
   fighter.shield = 0;
   const angle = fighter.aim + (Math.random() + Math.random() - 1) * (gun.pellets > 1 ? 0 : gun.spread + gun.bloom * fighter.heat);
   fighter.heat = Math.min(1, fighter.heat + gun.kick);
+  // Przy ciągłym ogniu lufa dochodzi do 1 po `gun.overheat` sekundach, mimo że cały czas też stygnie.
+  fighter.warm = Math.min(1, fighter.warm + gun.every * (1 / gun.overheat + BARREL_COOLING));
+  if (fighter.warm >= 1) fighter.overheated = true;
   fireBullets(world, fighter, fighter.x, fighter.y, angle);
   const dx = Math.cos(angle);
   const dy = Math.sin(angle);

@@ -45,6 +45,13 @@ h1, h2, .button, .score b, .notice { font-family: 'Russo One', Rubik, sans-serif
 .weak .health i { background: #f08c2e; }
 .ammo { margin-top: 0.3rem; font-weight: 700; text-shadow: 0 1px 3px #000; font-variant-numeric: tabular-nums; }
 
+/* Temperatura lufy */
+.barrel { height: 0.4rem; margin-top: 0.2rem; border-radius: 0.2rem; background: rgba(8, 10, 24, 0.7); overflow: hidden; }
+.barrel i { display: block; height: 100%; background: linear-gradient(90deg, #ffd98a, #ff8a2b 60%, #ff3b46); transform-origin: left; }
+.overheated .ammo { color: #ff8a6a; }
+.overheated .barrel i { background: #ff3b46; }
+.overheated .stick.aim, .overheated .trigger { border-color: #ff8a2b; filter: grayscale(0.6); }
+
 .minimap { display: block; width: 100%; height: auto; margin-top: 0.4rem; border: 2px solid rgba(142, 154, 196, 0.5); border-radius: 0.4rem; opacity: 0.88; }
 
 .score { left: 50%; top: var(--top); translate: -50%; padding: 0.3rem 1.1rem; border-radius: 0.7rem; background: rgba(8, 10, 24, 0.6); text-align: center; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }

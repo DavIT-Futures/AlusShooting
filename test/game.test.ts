@@ -386,3 +386,36 @@ test('kod broni przenosi dodatki i wraca do pistoletu przy złym numerze', () =>
   assert.equal(gunOf(1.5).id, 'pistol');
   assert.equal(gunOf(999999).id, 'pistol');
 });
+
+test('broń automatyczna przegrzewa się przy ciągłym ogniu, a krótkie serie jej nie szkodzą', () => {
+  const start = (id: 'rifle' | 'pistol' | 'minigun') => {
+    const world = createWorld({ ...base, opponents: 0 }, ['Tata']);
+    equip(world.player!, gunCode(id));
+    return world;
+  };
+  const world = start('minigun');
+  const player = world.player!;
+  player.controls.fire = true;
+  run(world, 3);
+  assert.equal(player.overheated, false);
+  run(world, 2);
+  assert.equal(player.overheated, true);
+  const ammo = player.ammo;
+  run(world, 1);
+  assert.equal(player.ammo, ammo, 'przegrzana broń nie strzela');
+  run(world, 2);
+  assert.ok(player.ammo < ammo, 'po ostygnięciu strzela znowu');
+
+  const short = start('rifle');
+  for (let i = 0; i < 30; i++) {
+    short.player!.controls.fire = i % 2 === 0;
+    run(short, 0.6);
+    assert.equal(short.player!.overheated, false);
+  }
+  const small = start('pistol');
+  small.player!.controls.fire = true;
+  for (let i = 0; i < 60; i++) {
+    run(small, 0.5);
+    assert.equal(small.player!.overheated, false);
+  }
+});
