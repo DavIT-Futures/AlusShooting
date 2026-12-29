@@ -419,3 +419,13 @@ test('broń automatyczna przegrzewa się przy ciągłym ogniu, a krótkie serie 
     assert.equal(small.player!.overheated, false);
   }
 });
+
+test('tłumik wydłuża lufę i zmniejsza błysk bez zmiany szybkostrzelności i śrucin', () => {
+  const plain = gunOf(gunCode('shotgun'));
+  const silenced = gunOf(gunCode('shotgun', ['silencer']));
+  assert.equal(silenced.quiet, true);
+  assert.equal(silenced.tip, plain.tip + 11);
+  assert.ok(Math.abs(silenced.flash - plain.flash * 0.25) < 1e-9);
+  assert.equal(silenced.pellets, plain.pellets);
+  assert.equal(silenced.every, plain.every);
+});
